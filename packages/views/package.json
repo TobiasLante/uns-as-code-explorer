@@ -1,0 +1,29 @@
+{
+  "name": "@uns-explorer/views",
+  "version": "0.1.0",
+  "private": true,
+  "description": "View models (session \u2192 plain data) and their HTML (data \u2192 string) for the views of the app. No DOM, no Electron.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts"
+  },
+  "dependencies": {
+    "@uns-explorer/core": "0.1.0",
+    "@uns-explorer/decoder-api": "0.1.0",
+    "@uns-explorer/classify": "0.1.0",
+    "@uns-explorer/quality": "0.1.0",
+    "@uns-explorer/session": "0.1.0",
+    "@uns-explorer/model-git": "0.1.0",
+    "@uns-explorer/model-match": "0.1.0",
+    "@uns-explorer/records": "0.1.0",
+    "@uns-explorer/relations": "0.1.0"
+  },
+  "devDependencies": {
+    "@uns-explorer/decoder-json": "0.1.0",
+    "@uns-explorer/connector-api": "0.1.0"
+  }
+}

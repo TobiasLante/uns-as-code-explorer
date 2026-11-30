@@ -1,0 +1,125 @@
+{
+ "about": "0.2.21 (owner 19.11.2026: \"mach C … das muss rechnen\"): the bridge from the UNS-as-Code model to the compute engine of Anthropic's Claude for Manufacturing. Which profile attribute of the model fills which column the engine recognises. The engine reads an export folder and recognises each file by its header (its ALIASES and ROLES). Values \"@element_id\" mean: the record's machine resolved by the model (element_id); \"@date:<attribute>\" means the attribute's date (YYYY-MM-DD). \"grain\": the engine reads one row per these columns (pulse_compute.py holds rows that share them out as Class 8 duplicates) — the rows are summed over \"sum\"; another column that differs within a group is left empty and noted. Every attribute named here is checked against the model's profile at run time; one the profile lacks is reported (bridge-notes.txt), never invented. 0.2.22 (owner 19./20.11.2026): \"@status\" = DERIVED from the machine's run status signal — the profile property whose code list holds RUNNING; a row for every stretch it is not RUNNING (@from, @to, @minutes, the status as @value); an open stretch has no end. Not a downtime record of a system. Article.cost_hk (the article's manufacturing cost, as the model names it) fills the engine's std_cost. \"@due:<qty>:<start>:<end>\" (owner 19.11.2026: „Plan gegen Ist nur für das abgelaufene Zeitfenster“): the part of the planned quantity due by now — no row before the planned start, the share elapsed between start and end, in full (and noted) when the end is missing or before the start. \"a|b\": the first of these attributes the model's profile has (core 6.5.0 renamed the delivery date due_date). In @due the end may list alternatives (planned_end_time|due_date): the first that lies after the start. The bridge notes name the currency the articles carry (the engine labels every amount USD).",
+ "engine": "vendor/claude-for-manufacturing/skills/morning-plant-pulse/scripts/pulse_compute.py (anthropics/claude-plugins-official @ e6143c9)",
+ "files": [
+  {
+   "file": "uns-output.csv",
+   "role": "output",
+   "from": "BdeConfirmation",
+   "columns": {
+    "work_order": "production_order_no",
+    "part_number": "article_ref",
+    "qty_good": "good_qty",
+    "qty_scrap": "scrap_qty",
+    "qty_rework": "rework_qty",
+    "shift": "shift",
+    "production_day": "@date:actual_end_time",
+    "asset_id": "@element_id"
+   },
+   "grain": [
+    "work_order",
+    "shift",
+    "production_day"
+   ],
+   "sum": [
+    "qty_good",
+    "qty_scrap",
+    "qty_rework"
+   ]
+  },
+  {
+   "file": "uns-work-orders.csv",
+   "role": "work_orders",
+   "from": "ProductionOrder",
+   "columns": {
+    "work_order": "production_order_no",
+    "part_number": "article_ref",
+    "qty_ordered": "qty_planned",
+    "status": "status",
+    "due_date": "@date:due_date|planned_end_time",
+    "asset_id": "@element_id"
+   }
+  },
+  {
+   "file": "uns-plan.csv",
+   "role": "plan",
+   "from": "ProductionOrder",
+   "columns": {
+    "part_number": "article_ref",
+    "planned_qty": "@due:qty_planned:planned_start_time:planned_end_time|due_date",
+    "plan_date": "@date:planned_start_time",
+    "work_center": "@element_id"
+   }
+  },
+  {
+   "file": "uns-assets.csv",
+   "role": "assets",
+   "from": "@machines",
+   "columns": {
+    "asset_id": "@element_id",
+    "asset_name": "@name",
+    "location": "@line"
+   }
+  },
+  {
+   "file": "uns-items.csv",
+   "role": "items",
+   "from": "Article",
+   "columns": {
+    "part_number": "article_no",
+    "std_cost": "cost_hk",
+    "uom": "unit"
+   }
+  },
+  {
+   "file": "uns-downtime.csv",
+   "role": "downtime",
+   "from": "@status",
+   "columns": {
+    "asset_id": "@element_id",
+    "started_at": "@from",
+    "ended_at": "@to",
+    "duration_minutes": "@minutes",
+    "reason_code": "@value"
+   }
+  }
+ ],
+ "plantContext": {
+  "about": "0.2.22 C (owner's 8D test 20.11.: root-cause-capa refused every time correlation without a plant context): the ## Plant context block the Explorer writes from the model and the records — the shift records named here, checked against the model's profile; nothing invented, a value the model lacks is 'not set'",
+  "shifts": {
+   "from": "ShiftWindow",
+   "group": "department_id",
+   "shift": "shift_id",
+   "day": "day_of_week",
+   "start": "start_time",
+   "end": "end_time"
+  }
+ },
+ "workRecords": {
+  "about": "0.2.22 context layer (owner 20.11.: „99% nach ISA-95“): each comparison question → the WorkRecordSpecification UNSaC builds its context from (unsac.query.record), and the model class of its anchor",
+  "8d": {
+   "spec": "8d-order",
+   "anchorType": "ProductionOrder"
+  },
+  "ncr": {
+   "spec": "ncr-lot",
+   "anchorType": "InspectionLot"
+  },
+  "lot": {
+   "spec": "lot-trace",
+   "anchorType": "MaterialLot"
+  },
+  "breakdown": {
+   "spec": "breakdown",
+   "anchorType": "Machine"
+  },
+  "morning": {
+   "spec": "morning",
+   "anchorType": "Site"
+  },
+  "names": {
+   "spec": "names",
+   "anchorType": "Site"
+  }
+ }
+}

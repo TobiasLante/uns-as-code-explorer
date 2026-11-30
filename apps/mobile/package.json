@@ -1,0 +1,25 @@
+{
+  "name": "@uns-explorer/mobile",
+  "version": "0.3.0",
+  "private": true,
+  "description": "UNS-as-Code Explorer for Android tablets (Capacitor): the desktop page 1:1, the handlers run in the WebView.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "sync": "node build.mjs && cap sync android",
+    "smoke": "node build.mjs && node --import tsx smoke/tablet-smoke.ts",
+    "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts"
+  },
+  "dependencies": {
+    "@capacitor/android": "7.6.10",
+    "@capacitor/core": "7.6.10",
+    "@isomorphic-git/lightning-fs": "4.6.2",
+    "@uns-explorer/desktop": "0.3.0",
+    "buffer": "6.0.3",
+    "path-browserify": "1.0.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "7.6.10"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "@uns-explorer/ontology",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The model as a graph: a profile with what is around it (parent and children, contract relations, sources, instances), and which source maps what. No I/O.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts"
+  },
+  "dependencies": {
+    "@uns-explorer/model-git": "0.1.0"
+  }
+}

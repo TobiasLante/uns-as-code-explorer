@@ -1,0 +1,21 @@
+{
+  "name": "@uns-explorer/records",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Index of the business records on the broker by source and key (last per subject). No I/O.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts"
+  },
+  "dependencies": {
+    "@uns-explorer/model-git": "0.1.0",
+    "@uns-explorer/decoder-api": "0.1.0"
+  },
+  "devDependencies": {
+    "@uns-explorer/model-match": "0.1.0"
+  }
+}

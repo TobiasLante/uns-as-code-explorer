@@ -1,0 +1,14 @@
+{
+  "name": "@uns-explorer/isa95-path",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ISA-95 levels in the topic path and subtrees that break the pattern. No I/O.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts"
+  }
+}

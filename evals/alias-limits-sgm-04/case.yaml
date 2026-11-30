@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: alias-limits-sgm-04
+expected_outcome: |
+  sgm-04 wird über machine-identity.json (Alias) auf sgm-004 = factory.werk1.sgm.line-a.sgm-004 aufgelöst. Rezept RECIPE-V4-12-0044-003-PA66GF30 Version 1.3.0 (Artikel × Maschinenklasse, Process Engineering): part_mass_band 10.31–11.27 g mit toleranceSource drawing (verbindlich), mould_temp_band 70–110 °C mit process_estimate (korrigierbar). Settings SETTINGS-sgm-004 2.0.0 (Maintenance). Jede Aussage mit Datei; Modellstand genannt.

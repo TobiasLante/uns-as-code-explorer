@@ -1,0 +1,17 @@
+{
+  "name": "@uns-explorer/model-match",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Topic to model: reverse the subject patterns, drift lists, payload schema validation, rules per attribute. No I/O.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts"
+  },
+  "dependencies": {
+    "@uns-explorer/model-git": "0.1.0"
+  }
+}

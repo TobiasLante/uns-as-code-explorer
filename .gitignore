@@ -1,0 +1,12 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.DS_Store
+apps/desktop/release/
+evals/results/
+apps/desktop/explorer-defaults.json
+
+# Local secrets and per-machine settings must never be committed.
+.env
+.env.*
+!.env.example

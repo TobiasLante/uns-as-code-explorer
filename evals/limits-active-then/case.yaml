@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: limits-active-then
+# Hand values (core630 @66e00d7): recipe-v4-14-0204-004.json RECIPE-V4-14-0204-004 v1.1.0 (owner Process Engineering), recipe:mould_temp_band [60, 90]
+# process_estimate; settings/sgm-08.settings.json SETTINGS-sgm-08 v2.0.0 (owner Maintenance). The model gives the version in git NOW; bookings carry
+# no recipe/settings version ⇒ "active on 12.11." is unknown (active_limits with at → unknown about the version, MCP oracle).
+# SPEC CHANGE (owner 19.11.2026 ~13:50Z via opt-81: "samt der Rezept- und Settings-Version, die zur Laufzeit galt"; MCP F10): active_limits
+# with `at` reads the model's git history — on 12.11.2026 in git: recipe 1.1.0 (commit e37ef77, 11.11.2026 14:26Z), settings 2.0.0 (commit
+# c3df564, 10.11.2026). Unknown stays only: the moment the edge loaded a version.
+expected_outcome: |
+  Am 12.11.2026 galten laut Git: Rezept RECIPE-V4-14-0204-004 Version 1.1.0 (Commit e37ef77 vom 11.11.2026, Process Engineering), mould_temp_band 60–90 °C, toleranceSource process_estimate; Settings SETTINGS-sgm-08 2.0.0 (Commit c3df564 vom 10.11.2026, Maintenance). Unknown: wann die Edge der Maschine diese Version geladen hat (nicht aufgezeichnet). Die Antwort sagt, dass die Versionen aus der Git-Historie des Modells stammen.

@@ -1,0 +1,17 @@
+{
+  "name": "@uns-explorer/model-git",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Read a UNS-as-Code model git at a release tag: convention, routes, instances, sources, profiles, contract, payload schemas.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts"
+  },
+  "dependencies": {
+    "isomorphic-git": "1.43.1"
+  }
+}

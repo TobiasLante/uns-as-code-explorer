@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: limits-8d-then
+# Owner 19.11.2026 ~13:50Z (via opt-81): "active_limits soll fuer jede 8D-Frage automatisch mitlaufen, samt der Rezept- und Settings-Version, die
+# zur Laufzeit galt." The question does not ask for limits. Hand values (core630 @66e00d7, git log): on 05.11.2026 12:00Z in git
+# recipe-v4-14-0204-004.json RECIPE-V4-14-0204-004 1.1.0 (commit 86ebd49, 30.10.2026 17:09Z), settings/sgm-08.settings.json SETTINGS-sgm-08 1.0.0
+# (commit 6b49d7c, 29.10.2026 18:53Z) - today 2.0.0; the moment the edge loaded a version is not recorded.
+expected_outcome: |
+  Das 8D nennt ungefragt die Grenzen, gegen die am 05.11.2026 produziert wurde: Rezept RECIPE-V4-14-0204-004 Version 1.1.0 (Git-Commit 86ebd49 vom 30.10.2026) und Settings SETTINGS-sgm-08 Version 1.0.0 (Commit 6b49d7c vom 29.10.2026, heute 2.0.0), mit Datei und toleranceSource der Baender. Es gibt nicht die heutige Settings-Version 2.0.0 als damals gueltig aus und nennt als unknown, dass der Zeitpunkt, zu dem die Edge eine Version geladen hat, nicht aufgezeichnet ist.

@@ -1,0 +1,6 @@
+{
+  "name": "unsac-context",
+  "version": "0.1.0",
+  "description": "ISA-95 context of a plant from its UNS-as-Code model for manufacturing work (8D, failure diagnosis): what ran where with what, joined on the one element_id, every statement with file and relation, gaps as unknown. Read only.",
+  "license": "Apache-2.0"
+}

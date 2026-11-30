@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "uns-explorer": {
+      "type": "http",
+      "url": "http://127.0.0.1:${UNS_EXPLORER_MCP_PORT:-38795}/mcp"
+    }
+  }
+}

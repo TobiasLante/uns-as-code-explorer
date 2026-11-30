@@ -1,0 +1,6 @@
+{
+  "appId": "com.unsascode.explorer",
+  "appName": "UNS-as-Code Explorer",
+  "webDir": "dist",
+  "android": { "allowMixedContent": false }
+}

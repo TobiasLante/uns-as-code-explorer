@@ -1,0 +1,27 @@
+{
+  "name": "@uns-explorer/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The read-only UNS-as-Code context (resolve a name, an element, its joined records, follow, active limits, check an edge) — every answer with its claims (file + ISA-95 relation) and unknowns. Nothing writes.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./server": "./src/server.ts",
+    "./http": "./src/http.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7",
+    "@uns-explorer/model-git": "0.1.0",
+    "@uns-explorer/session": "0.1.0",
+    "@uns-explorer/views": "0.1.0"
+  },
+  "devDependencies": {
+    "@uns-explorer/connector-api": "0.1.0",
+    "@uns-explorer/decoder-json": "0.1.0"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "@uns-explorer/relations",
+  "version": "0.1.0",
+  "private": true,
+  "description": "E3a: follow a work order along contract.json relations, key resolved or not, field references, chain and timeline. No I/O.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts"
+  },
+  "dependencies": {
+    "@uns-explorer/model-git": "0.1.0",
+    "@uns-explorer/records": "0.1.0"
+  }
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- security audit 0.2.14 (findings 4, 16): no clear-text traffic from the app — brokers over wss://, the model git over https://
+     (the page itself comes from Capacitor's https://localhost); the trusted CAs stay the platform's defaults -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

@@ -1,0 +1,18 @@
+{
+  "name": "@uns-explorer/quality",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Data quality per topic: stale, gaps, latency, type change, schema drift, naming lint. No I/O.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts"
+  },
+  "dependencies": {
+    "@uns-explorer/decoder-api": "0.1.0",
+    "@uns-explorer/core": "0.1.0"
+  }
+}

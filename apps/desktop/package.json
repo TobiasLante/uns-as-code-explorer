@@ -1,0 +1,43 @@
+{
+  "name": "@uns-explorer/desktop",
+  "version": "0.3.0",
+  "private": true,
+  "description": "UNS-as-Code Explorer — the Electron app: a thin shell that wires the packages together.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node build.mjs && electron .",
+    "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts",
+    "smoke": "node build.mjs && node --import tsx smoke/ui-smoke.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "pack": "node build.mjs && node package.mjs",
+    "pack:win": "node build.mjs && node package.mjs --win",
+    "pack:win-setup": "node build.mjs && node package.mjs --win-setup"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@uns-explorer/connector-api": "0.1.0",
+    "@uns-explorer/connector-kafka": "0.1.0",
+    "@uns-explorer/connector-mqtt": "0.1.0",
+    "@uns-explorer/connector-nats": "0.1.0",
+    "@uns-explorer/core": "0.1.0",
+    "@uns-explorer/decisions": "0.1.0",
+    "@uns-explorer/decoder-avro": "0.1.0",
+    "@uns-explorer/decoder-json": "0.1.0",
+    "@uns-explorer/gaps": "0.1.0",
+    "@uns-explorer/mcp": "0.1.0",
+    "@uns-explorer/model-git": "0.1.0",
+    "@uns-explorer/ontology": "0.1.0",
+    "@uns-explorer/session": "0.1.0",
+    "@uns-explorer/views": "0.1.0"
+  },
+  "devDependencies": {
+    "electron": "45.3.1",
+    "electron-builder": "26.17.0",
+    "nats": "2.29.3",
+    "nats.ws": "1.30.3",
+    "playwright-core": "1.56.1"
+  }
+}

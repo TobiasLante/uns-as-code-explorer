@@ -1,0 +1,30 @@
+# UNS-as-Code Explorer 0.2.0 — plan (collecting; owner 27.10.2026)
+
+0.1.4 (beta) is public: github.com/TobiasLante/uns-as-code-explorer, Windows zip + Linux AppImage, stable links
+`…/releases/latest/download/UNS-as-Code-Explorer-win-x64.zip` and `…-linux-x86_64.AppImage`.
+
+| # | Row | What | Done when |
+|---|---|---|---|
+| N1 | What's new | After an update the start opens a window with the changes of this version (from the release notes / CHANGELOG shipped in the app). A box at the bottom "Don't show this again" — ticked, the window does not open at the next starts. A newer version shows its own changes once, even if the box was ticked before (owner 27.10.). | first start of a new version: the window with exactly that version's lines; ticked + restart: no window; next version: window again |
+| D1 | Design cleanup | One clean light design: orange and blue tones on white/light grey, a small set of colour tokens, no stray colours; the same spacing and type scale on every tab. | every view uses only the tokens; screenshots of all tabs side by side look like one product |
+| D2 | Landing page | The Connect page (hero) is overloaded: a short title, one sentence, the three steps (model · broker · explore) and the two forms — the rest goes. | one screen at 1366 × 768 without scrolling, nothing that is not needed to start |
+| I1 | No admin rights (owner 27.10.: "eine Software, die KEINE Admin-Rechte zur Installation benötigt") | Windows: NSIS installer PER USER (`perMachine: false`, to %LOCALAPPDATA%\Programs, start menu + desktop entry, uninstall in Windows settings, no UAC prompt) beside the portable zip. Linux: AppImage plus a `.tar.gz` of the unpacked folder (needs neither FUSE nor root; `install-desktop-entry.sh` adds it to the menu as the user). Updates later per user, no admin either. No code-signing certificate (owner 27.10.: not worth the money) — the exe stays unsigned; SmartScreen asks once ("More info" → "Run anyway"), the README says so. | on a Windows account WITHOUT admin rights: install, start, update, uninstall — no UAC prompt; on Linux without FUSE and without sudo: start from the tar.gz |
+| U1 | New version available | At start the app asks GitHub for the newest release (the only call it makes besides broker and model git; it can be switched off) and, when newer, shows a note with the stable download link — with I1 the per-user install updates itself. | an older build shows the note with the right version; offline or switched off: no note, no error |
+| T1 | UNSaC platform subjects (ALREADY in 0.1.x: topic tree hides unsac.* unless "platform" is ticked, handlers.ts:163; Gaps never counts them, model-gaps.ts:51) | `unsac.*` subjects (release, receipts, feedback, edge requests) are their own group "UNS-as-Code platform", never "unknown topics" in Gaps (open from 0.1) | a hub recording with unsac.* subjects: Gaps lists none of them as unknown; the topic tree shows the group |
+| C1 | Several connections | The app remembers several broker connections by name (secrets in the keychain as today) and switches between them | two saved connections; switching connects to the chosen one; the passwords never in plain text |
+| V1 | Breaking change in the model git (owner 27.10.: "was ist, wenn wir im Git einen Breaking Change haben?") | Today the loader is tolerant (a missing or broken file is a listed problem, never a crash) but it checks NO version: a breaking model change (e.g. the hub→broker scope rename or core 6.0.0 of UNSaC 0.7.0) would be misread silently, and the default (GitHub osf-schemas branch `next`, a moving branch) hits every installed Explorer at once. Fix: the Explorer knows which model versions it reads (standard.json `version` 4.2.0 + `grammar` 4.0.0, uns-convention `version` 1.2.0 on next today); outside that range a banner "This model uses core X / grammar Y; this Explorer reads up to Z — update it" (with U1's link) and only what is safe is shown. Rule for us: a breaking model change goes to the public `next` only together with an Explorer release that reads it. | a test model with a newer major: the banner names both versions and the update link, nothing is misread; the current next: no banner |
+| — | Sparkplug B | OUT of 0.2.0 (owner 27.10.: "können wir nicht testen") — no Sparkplug source in the plant or the sim; only synthetic payloads. Back when a real Sparkplug source exists. | — |
+| A1 | Avro | IN 0.2.0 (owner 27.10.: "das kann Carsten testen"): Kafka payloads in Avro with a schema registry are decoded like JSON (decoder package beside decoder-json). Our tests with a local registry; the real test against a Kafka/Avro source by Carsten. | Avro messages show their fields in the topic tree and detail; Carsten's source confirmed |
+| ? | ISA-95 levels without a model | Deferred from 0.1 by the owner ("without a model it would be guessing"). Proposal: stays out unless the owner wants it. | owner |
+
+## Found while building 0.2.0
+| # | Finding | Proposal |
+|---|---|---|
+| F1 | A model FOLDER with local commits is read at origin's state: repo.ts resolves a branch as refs/remotes/origin/<b> before refs/heads/<b> (right for the app's own cache clone, wrong for a person's working clone) — measured: local next 25e7563, shown 3f8f343 | for a folder source prefer refs/heads/<b>; for the cache clone keep origin |
+
+## Status 27.10.2026 ~22:20 (coded by Claude, owner: "ich code es selbst" while .120 was off)
+Done, tested, on master (250 tests green, smoke-checked in headless Chromium): N1 what's new · D1 tokens (no literal colour) · D2 landing ·
+A1 Avro (avsc, registry; real source: Carsten) · U1 update note · T1 (was already in 0.1.x) · C1 saved connections · V1 model version banner ·
+F1 folder reads its local branch · I1 Linux tar.gz. Version 0.2.0 built (AppImage, tar.gz, Windows zip) — NOT published yet.
+Open: I1 Windows per-user installer — .github/workflows/windows.yml is ready locally, but the gh token may not push workflows (needs the
+"workflow" permission); with it, the Windows runner builds `UNS-as-Code-Explorer-win-x64-setup.exe`.

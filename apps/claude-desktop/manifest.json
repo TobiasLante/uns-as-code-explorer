@@ -1,0 +1,21 @@
+{
+  "manifest_version": "0.2",
+  "name": "uns-explorer",
+  "display_name": "UNS-as-Code Explorer",
+  "version": "0.2.19",
+  "description": "Read-only ISA-95 context of a plant from the UNS-as-Code Explorer app running on this computer (model and broker as opened in the app).",
+  "author": { "name": "UNS-as-Code" },
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/index.js"],
+      "env": { "UNS_EXPLORER_MCP_PORT": "${user_config.port}" }
+    }
+  },
+  "user_config": {
+    "port": { "type": "number", "title": "Explorer MCP port", "description": "The port the Explorer app serves its MCP tools on (tab MCP / Claude).", "default": 38795, "required": false }
+  },
+  "compatibility": { "platforms": ["win32", "darwin", "linux"], "runtimes": { "node": ">=18.0.0" } }
+}

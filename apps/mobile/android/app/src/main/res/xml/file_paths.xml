@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- security audit 0.2.14 (finding 19): the FileProvider shares only the folder Capacitor's WebView puts a camera picture for a file
+     input in (getExternalFilesDir(Pictures)); the page has no such input. Was: the whole external storage and the whole cache. -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-files-path name="my_images" path="Pictures/" />
+</paths>

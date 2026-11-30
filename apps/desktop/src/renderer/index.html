@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'">
+  <title>UNS-as-Code Explorer</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="bar">
+    <span class="brand"><img class="brand-logo" src="icon.svg" alt="">UNS-as-Code <span class="or">Explorer</span></span><span class="ver" id="ver"></span>
+    <!-- 0.2.21: the edition of the access key in use (its JWT tag edition:special) — hidden without one -->
+    <span class="edition hidden" id="edition"></span>
+    <nav class="tabs" id="tabs">
+      <button data-tab="connect" class="on">Connect</button>
+      <button data-tab="topics">Topics</button>
+      <button data-tab="model">Model Explorer</button>
+      <button data-tab="follow">Follow</button>
+      <button data-tab="gaps">Gaps</button>
+      <button data-tab="mcp" id="tab-mcp">MCP / Claude</button>
+    </nav>
+    <!-- 0.2.19 (18.11.2026, owner: "an/aus — vom user wählbar"): the plant context for Claude, on every tab; off: every tool says so -->
+    <label class="toggle ctx-switch hidden" id="claude-context-wrap" title="Off: every tool of the MCP server answers that the plant context is switched off — Claude stays connected"><input type="checkbox" id="claude-context" checked> Plant context for Claude</label>
+    <span class="status" id="status">not connected</span>
+  </header>
+  <dialog id="whatsnew" class="whatsnew">
+    <h2 id="wn-title" tabindex="-1" autofocus>What's new</h2><!-- 0.2.23-rc2 (Windows tester .100, 24.11.2026): the dialog opened scrolled to the bottom — the focus went to the first control, the checkbox under the list; it goes to the title --> 
+    <ul id="wn-list"></ul>
+    <div class="wn-foot"><label><input type="checkbox" id="wn-hide"> Don't show this again</label><button type="button" id="wn-close">Close</button></div>
+  </dialog>
+  <!-- 0.2.21 (owner 18.11.2026: "einmal schlüssel … freiwillig für updates … keine sales"): the first start of a download with an
+       activation — one click gives this installation its own key; the e-mail is optional and goes only with the tick -->
+  <dialog id="activate" class="whatsnew notice">
+    <h2 id="act-title">Activate the <span>Special Edition</span></h2>
+    <p id="act-text">One click and the Explorer connects to our simulated plant — the UNS-as-Code demo broker — for a 2-hour session. No account, no password: this computer gets its own access key.</p>
+    <div id="act-first">
+    <label class="act-label">E-mail (optional)<input type="email" id="act-email" autocomplete="email" placeholder="you@company.com"></label>
+    <label class="act-consent"><input type="checkbox" id="act-consent"> Send me notices about this demo and updates of the Explorer. No sales contact. Every e-mail has a link to unsubscribe, which deletes my address at once; I can also ask for deletion at any time. <a href="https://uns-as-code.com/datenschutz" target="_blank" rel="noopener">Privacy</a></label>
+    </div>
+    <p class="msg" id="act-msg"></p>
+    <div class="wn-foot"><button type="button" id="act-later" class="ghost-btn">Later</button><button type="button" id="act-go" class="primary-btn">Activate</button></div>
+  </dialog>
+  <!-- 0.2.21 (owner 18.11.2026): the demo's access key ends — said once at start, until "don't show again" for that day -->
+  <dialog id="demo-notice" class="whatsnew notice">
+    <h2>The demo plant is open until <span id="dn-until"></span></h2>
+    <p>Until <b id="dn-until2"></b> the Explorer connects to our simulated plant — the UNS-as-Code demo broker — without any registration. After that day this access ends.</p>
+    <p>The Explorer itself stays free and open source (Apache-2.0), and your own broker connects as before.</p>
+    <div class="wn-foot"><label><input type="checkbox" id="dn-hide"> Don't show this again</label><button type="button" id="dn-close">OK</button></div>
+  </dialog>
+  <!-- 0.2.21: the season's decoration (season.ts), drawn by CSS only -->
+  <div id="season" class="season hidden" aria-hidden="true"></div>
+  <main>
+    <p class="banner update hidden" id="update"></p>
+    <!-- 0.2.21 (owner 18.11.2026: "2 stunden laufzeit"): a demo session of an activated download ends with its key — said, never a silent reconnect -->
+    <p class="banner demo-ended hidden" id="demo-ended"><b>The demo session ended after 2 hours.</b> Start a new one when you need it — one click, nothing to fill in. <button type="button" id="demo-reconnect">Reconnect</button> <span id="demo-reconnect-msg"></span></p>
+    <p class="banner compat hidden" id="compat"></p>
+    <section id="view-connect" class="view on">
+      <div class="connect-grid"><div class="forms">
+      <p class="banner hidden" id="keychain"><b>No usable keychain on this computer</b> (on Linux: no Secret Service or KWallet) — passwords, access keys and tokens are not stored; enter them each time.</p>
+      <form id="connect" class="card">
+        <h1>Connect to a broker</h1>
+        <p class="muted">Read only. The Explorer subscribes to what its login may read and never publishes.</p>
+        <div class="saved-conn"><label>Saved connection <select id="conn-pick"><option value="">— none —</option></select></label>
+          <label>Save as <input id="conn-name" placeholder="a name, e.g. Test hub" autocomplete="off"></label>
+          <button type="button" id="conn-save">Save</button><button type="button" id="conn-del" class="ghost">Delete</button></div>
+        <p class="muted small hidden" id="conn-note"></p>
+        <div class="seg" id="kind"><label><input type="radio" name="kind" value="nats" checked> NATS</label><label><input type="radio" name="kind" value="mqtt"> MQTT</label><label><input type="radio" name="kind" value="kafka"> Kafka</label></div>
+        <label>URL <input name="url" placeholder="nats://host:4222 · tls://host:4222 · wss://host · mqtt://host:1883 · kafka://host:9092" required></label>
+        <p class="conn-warn hidden" id="conn-warn"></p>
+        <div class="row2"><label>User <input name="user" autocomplete="off"></label><label>Password <input name="password" type="password" autocomplete="off"></label></div>
+        <label>Access key (one line — NATS or MQTT) <input name="accessKey" type="password" autocomplete="off" placeholder="eyJ… — paste the key you were sent"></label>
+        <p class="muted small hidden" id="conn-stored"><span id="conn-stored-what">A password is</span> stored for this connection (only in this computer's keychain) · <a href="#" id="conn-forget">forget it</a></p>
+        <label>Creds file (NATS JWT) <input name="credsFile" placeholder="/path/to/user.creds"></label>
+        <label>CA file (TLS) <input name="caFile" placeholder="/path/to/ca.pem"></label>
+        <label>Schema registry (Kafka with Avro, optional) <input name="registryUrl" placeholder="http://registry:8081"></label>
+        <div class="actions"><button type="submit" class="primary">Connect</button><button type="button" id="disconnect">Disconnect</button></div>
+        <p id="connect-msg" class="msg"></p>
+        <!-- 0.2.21 (.69, 19.11.2026): which key the demo connection uses; one click back to the activation's 2-hour key -->
+        <p class="muted small hidden" id="demo-key-row"><span id="demo-key"></span> <button type="button" id="use-activation" class="ghost hidden">Use the demo activation (2-hour key)</button></p>
+      </form>
+      <form id="model" class="card">
+        <h1>Model (optional)</h1>
+        <p class="muted">The UNS-as-Code model: <code>uns-as-code:</code> reads it from UNS-as-Code over the connected broker (the demo). Your own model git also works: a local clone, or its URL (the Explorer clones it into its own cache) — read at a release tag or branch, never written to.</p>
+        <label>Model <input name="dir" placeholder="uns-as-code: · /path/to/your-model · https://github.com/owner/repo/tree/branch"></label>
+        <label>Token (a private repo only) <input name="token" type="password" autocomplete="off" placeholder="read-only access token"></label>
+        <p class="muted small hidden" id="token-stored">A token is stored for <span id="token-stored-at"></span> (only in this computer's keychain; sent to that host only, over https) · <a href="#" id="token-forget">forget it</a></p>
+        <div class="actions"><button type="button" id="open-model">Read versions</button></div>
+        <div class="row2"><label>Release <select name="tag" id="tag"></select></label><label>Site <select name="site" id="site"></select></label></div>
+        <div class="actions"><button type="submit" class="primary">Use model</button><button type="button" class="reload-model" title="read the model again and use the picked version">Reload model</button></div>
+        <p id="model-msg" class="msg"></p>
+      </form>
+      </div><aside class="hero" id="hero"></aside></div>
+    </section>
+    <section id="view-model" class="view">
+      <div class="mx-head">
+        <div class="seg2 narrow" id="mx-mode"><button data-mode="profiles" class="on">Map</button><button data-mode="entities" data-group="resource">Resource</button><button data-mode="process">Process</button><button data-mode="usecases">Use Cases</button></div>
+        <span class="seg2 narrow mx-res hidden" id="mx-res"><button data-mode="entities" class="on">Instances</button><button data-mode="mapping">Mapping</button></span>
+        <span class="mx-state" id="mx-state" title="the model state UNS-as-Code serves on this broker"></span>
+        <div class="mx-counts" id="mx-counts"></div>
+        <span class="mx-reload"><button type="button" class="reload-model" title="read the model again and use the picked version">Reload model</button><span id="mx-reload-msg" class="lvl"></span></span>
+      </div>
+      <details class="mx-models hidden" id="mx-models"></details>
+      <p class="hint" id="mx-hint">Load your UNS-as-Code model on the Connect tab: the Model Explorer reads it from the git.</p>
+      <p class="banner offline hidden" id="mx-offline"><b>Not connected</b> to a broker: what you see comes from the model, not from the plant — no live values.</p>
+      <div id="mx-profiles">
+        <div class="mx-tools" id="mx-tools">
+          <span id="q-box"></span>
+          <span class="seg2 lx-toggle" id="lx-view" title="the same classes: grouped by what they are for, or as the norm sorts them"><button type="button" data-lx="layers" class="on">Layers</button><button type="button" data-lx="norm">ISA-95</button></span>
+          <span class="lvl lx-hint">All classes of the model. Click one: everything it connects to lights up.</span>
+          <!-- 0.3.0: the controls of the former map (domains, links, legend, zoom) stay for the code that reads them, not shown -->
+          <span class="mx-oldmap hidden">
+          <span class="lvl">SHOW</span>
+          <label><input type="checkbox" data-dom="equipment" checked> Equipment</label><label><input type="checkbox" data-dom="operations" checked> Operations</label>
+          <label><input type="checkbox" data-dom="batch" checked> Batch</label><label><input type="checkbox" data-dom="material" checked> Material</label>
+          <label><input type="checkbox" data-dom="quality" checked> Quality</label><label><input type="checkbox" data-dom="personnel" checked> Personnel</label>
+          <label><input type="checkbox" data-dom="intelligence" checked> Intelligence</label><label><input type="checkbox" data-dom="other" checked> Other</label>
+          <label class="sep"><input type="checkbox" id="mx-alllinks" checked> all links</label>
+          <span class="mx-legend-wrap"><button type="button" id="mx-legend-btn" title="what the line styles mean">Legend</button><span class="mx-legend" id="mx-legend"></span></span>
+          <span class="mx-zoom"><button type="button" data-z="-1">−</button><input type="range" id="mx-zoom" min="30" max="200" step="5" value="100" aria-label="zoom"><button type="button" data-z="1">+</button><span id="mx-zoom-v" class="lvl">100 %</span><button type="button" data-z="0">fit</button></span>
+          </span>
+          <button type="button" id="mx-big" title="map large: hide the head, the panel opens over the map">⤢ large</button>
+        </div>
+        <div id="q-steps"></div>
+        <div class="mx-split"><div class="mx-canvas" id="mx-canvas"></div><aside class="panel mx-panel" id="mx-panel"><p class="hint">Click a class for what it connects to, its properties and relationships, read from the model.</p></aside><button type="button" class="mx-panel-close" id="mx-panel-close" title="close the profile (tap the empty map does the same)">×</button></div>
+      </div>
+      <div id="mx-entities" class="mx-ent-split hidden">
+        <div class="mx-plant"><table class="tree"><thead><tr><th>Plant · from the model</th><th>Profile · level</th><th title="on the broker">✓</th></tr></thead><tbody id="mx-plant-rows"></tbody></table></div>
+        <div id="mx-entity"><p class="hint">Pick an instance of the plant: its properties with the values on the broker right now, its data sources and related objects.</p></div>
+      </div>
+      <div id="mx-mapping" class="hidden">
+        <div class="mx-tools"><select id="am-pick"></select><input id="am-search" placeholder="search a tag or property …"><span class="lvl">● on the broker now · grey: no source maps it</span></div>
+        <div class="mx-canvas" id="am-out"></div>
+      </div>
+      <div id="mx-process" class="hidden"></div>
+      <div id="mx-usecases" class="hidden"></div>
+    </section>
+    <section id="view-follow" class="view">
+      <div class="split">
+        <aside class="card side">
+          <div class="seg2" id="follow-mode"><button data-mode="orders" class="on">a work order</button><button data-mode="decisions">a decision</button></div>
+          <input id="article" placeholder="article contains …">
+          <ul id="pick" class="pick"></ul>
+        </aside>
+        <div id="follow-out" class="out"><p class="hint">Pick a work order or a decision. Relations come from the model's contract and sources; records are found by their key on the broker.</p></div>
+      </div>
+    </section>
+    <section id="view-gaps" class="view">
+      <p class="hint" id="gaps-hint">Gaps compare the model with the broker: connect, and add the model on the Connect tab.</p>
+      <div id="gap-cards"></div>
+    </section>
+    <!-- 0.2.19 (18.11.2026): the MCP server the app serves on the loopback for Claude -->
+    <section id="view-mcp" class="view">
+      <!-- 0.2.21 (owner 18.11.2026: "MCP/Claude mit zwei Reitern: einmal das set-up und einmal compare") -->
+      <nav class="subtabs" id="mcp-subtabs"><button type="button" data-sub="compare" class="on">Compare <span class="sub-new">new</span></button><button type="button" data-sub="readiness">Readiness</button><button type="button" data-sub="setup">Set-up</button></nav>
+      <div class="mcp-grid sub" id="mcp-setup">
+        <div class="card">
+          <h1>MCP server for Claude</h1>
+          <p class="muted">While the Explorer runs, Claude reaches its read-only tools on this computer only (127.0.0.1, not over the network). The broker login, the model and every secret stay in the app: Claude gets answers, never a credential.</p>
+          <div class="mcp-state" id="mcp-state"></div>
+          <div class="row2"><label class="toggle mcp-on"><input type="checkbox" id="mcp-on"> serve the MCP server</label><label>Port <input id="mcp-port" inputmode="numeric" autocomplete="off"></label></div>
+          <div class="actions"><button type="button" class="primary" id="mcp-apply">Apply</button></div>
+          <p id="mcp-msg" class="msg"></p>
+        </div>
+        <!-- 0.2.19 rc4 (owner 18.11.2026 on Windows: "claude" not found): Claude Desktop first, Claude Code with its install -->
+        <div class="card">
+          <h1>Set up Claude</h1>
+          <h2>Claude Desktop</h2>
+          <!-- 0.2.21 (owner 18.11.2026: "der explorer muss die skills und alles automatisch installieren"): one click — the extension opens in
+               Claude Desktop, which asks to install it; its server carries the skill's working rules, so no skill upload is needed -->
+          <p><button type="button" id="claude-desktop-setup" class="primary-btn">Set up in Claude Desktop</button> <span class="muted small" id="claude-desktop-setup-msg">One click: Claude Desktop asks to install the extension — it brings the plant tools and the working rules of the skill. Claude for Manufacturing comes from your Claude plan (claude.com/plugins).</span></p>
+          <p class="muted small">Or by hand:</p>
+          <ol class="mcp-steps">
+            <li><button type="button" id="claude-save-ext">Save Claude Desktop extension…</button> then double-click it, or Claude Desktop → Settings → Extensions → install.
+              <p class="muted small" id="claude-save-ext-msg"></p></li>
+            <li><button type="button" id="claude-save-skill">Save skill…</button> then Claude Desktop → Settings → Capabilities → Skills → upload.
+              <p class="muted small" id="claude-save-skill-msg"></p></li>
+            <li>Keep the Explorer running with the model loaded.</li>
+          </ol>
+          <h2>Claude Code</h2>
+          <p class="muted">Claude Code must be installed:</p>
+          <p class="cc-state" id="cc-state"></p>
+          <div class="cc-actions"><button type="button" id="cc-install" class="hidden">Install Claude Code…</button><button type="button" id="cc-signin" class="hidden">Sign in to Claude Code…</button><button type="button" id="cc-recheck">Check again</button></div>
+          <p class="muted small">Live side by side needs Claude Code installed on its own (the copy inside Claude Desktop cannot be used from outside). "Install Claude Code…" runs Anthropic's installer; on its first start Claude Code asks you to sign in in the browser with your Claude account — once. "Sign in to Claude Code…" opens it again if the sign-in is needed later.</p>
+          <p class="muted small">Windows (PowerShell)</p>
+          <code class="payload mcp-cmd">irm https://claude.ai/install.ps1 | iex</code>
+          <p class="muted small">macOS / Linux</p>
+          <code class="payload mcp-cmd">curl -fsSL https://claude.ai/install.sh | bash</code>
+          <p class="muted">With the UNS-as-Code Explorer plugin there is nothing more to do: its <span class="mono">.mcp.json</span> connects to the app by itself —</p>
+          <pre class="payload" id="mcp-plugin"></pre>
+          <p class="muted small" id="mcp-plugin-port"></p>
+          <p class="muted">Without the plugin, add the server once:</p>
+          <div class="mcp-copy"><code class="payload" id="mcp-add"></code><button type="button" id="mcp-copy">Copy</button></div>
+          <p class="muted small" id="mcp-copied"></p>
+        </div>
+        <!-- 0.2.20 A1 (owner 18.11.2026 after installing in Claude Desktop: "was muss ich im chat von claude desktop machen?"): what to do next -->
+        <div class="card" id="ask-claude">
+          <h1>Ask Claude</h1>
+          <p class="muted">There is no command to type. Open a <b>new chat</b> in Claude Desktop (or Claude Code) with the extension on and ask in plain words about your plant — an order, a lot, a machine as any system names it. Claude calls the plant tools by itself.</p>
+          <h2>First questions from the loaded data</h2>
+          <div id="ask-questions" class="compare-questions"><p class="muted small">Load a model and connect to the broker: the questions name an order, a lot and a machine it holds.</p></div>
+          <p class="muted small" id="ask-copied"></p>
+          <h2>How to see it works</h2>
+          <ul class="mcp-steps">
+            <li>In the chat, Claude shows its tool calls (uns-as-code-explorer: resolve_name, order_context, follow, …) — open one to see the answer with its model file and ISA-95 relation.</li>
+            <li>In this tab, the list <b>Calls from Claude</b> (below) shows every call as it comes in.</li>
+            <li>No calls: check the extension is on in that chat and the Explorer runs with the model loaded.</li>
+          </ul>
+        </div>
+        <!-- 0.2.19 rc4 (owner 18.11.2026): Anthropic's Claude for Manufacturing next to unsac-context; the app installs nothing itself -->
+        <div class="card" id="cfm">
+          <h1>Claude for Manufacturing</h1>
+          <p class="muted">Anthropic's plugin (Apache-2.0, 17 skills): 8D and CAPA, nonconformance reports, breakdown diagnosis, the morning plant report, quotes. Install it next to unsac-context: unsac-context gives its skills the plant context (machines, orders, lots and inspection lots joined over element_id, every statement with its model file).</p>
+          <p class="muted small"><a href="https://github.com/anthropics/claude-plugins-official/tree/main/plugins/claude-for-manufacturing" target="_blank" rel="noopener">The plugin on GitHub</a> · <a href="https://claude.com/blog/claude-for-manufacturing" target="_blank" rel="noopener">Announcement</a></p>
+          <h2>Claude Code</h2>
+          <div class="mcp-copy"><code class="payload" id="cfm-market">/plugin marketplace add anthropics/claude-plugins-official</code><button type="button" class="mcp-copy" data-copy="cfm-market">Copy</button></div>
+          <div class="mcp-copy"><code class="payload" id="cfm-install">/plugin install claude-for-manufacturing@claude-plugins-official</code><button type="button" class="mcp-copy" data-copy="cfm-install">Copy</button></div>
+          <p class="muted small" id="cfm-copied"></p>
+          <h2>Claude Desktop / Cowork</h2>
+          <p class="muted">From <a href="https://claude.com/plugins" target="_blank" rel="noopener">claude.com/plugins</a> (Anthropic offers it on Team and Enterprise plans).</p>
+        </div>
+        <!-- 0.2.19 (18.11.2026, owner: "einmal die skills ohne unsac laufen lassen und einmal mit" · "alles plug&play"): the comparison -->
+        <div class="card" id="compare">
+          <h1>Compare: with and without plant context</h1>
+          <p class="muted small">By hand, in Claude Desktop — or live, both at once, in the tab <b>Compare</b> above.</p>
+          <p class="muted">The same question to Claude for Manufacturing twice: once on the systems' raw exports, as in a plant today; once with unsac-context (the model and the joins).</p>
+          <ol class="mcp-steps">
+            <li>In Claude Desktop, switch the extension <b>off</b> in a new chat (<b>+</b> → <b>UNS-as-Code Explorer</b> → off). <button type="button" id="compare-exports">Save system exports…</button> and give Claude the files.
+              <p class="muted small" id="compare-exports-msg"></p>
+              <p class="muted small">Or the bridge — the same raw files plus the model's joins (element_id and how it was found, with _provenance.csv and _README.txt): <button type="button" id="compare-exports-linked">Save linked exports (with plant context)…</button></p>
+              <p class="muted small" id="compare-exports-linked-msg"></p></li>
+            <li>Ask one of the questions below.</li>
+            <li>Ask the same question again in another new chat with the extension <b>on</b> — compare the two answers with the checks.</li>
+          </ol>
+          <h2>Questions from the loaded data</h2>
+          <div id="compare-questions" class="compare-questions"><p class="muted small">Load a model and connect to the broker: the questions name an order, a lot and a machine it holds.</p></div>
+          <p class="muted small" id="compare-copied"></p>
+        </div>
+        <div class="card">
+          <h1>Try a tool</h1>
+          <p class="muted">The same call Claude makes, on the model and broker of this app.</p>
+          <label>Tool <select id="mcp-tool"></select></label>
+          <p class="muted small" id="mcp-desc"></p>
+          <div id="mcp-args"></div>
+          <div class="actions"><button type="button" class="primary" id="mcp-run">Call</button></div>
+          <pre class="payload mcp-out hidden" id="mcp-out"></pre>
+        </div>
+        <div class="card">
+          <h1>Calls from Claude</h1>
+          <p class="muted">The last 50, newest first — the arguments only.</p>
+          <table class="plain mcp-calls"><tbody id="mcp-calls"></tbody></table>
+        </div>
+      </div>
+      <!-- 0.2.21 (owner 18.11.2026: "Das Compare muss aber ein super mega design haben" · "wir machen zwei session"): two Claude Code
+           sessions at once, the same question, the same exports — the right one with the plant context (skill + MCP) -->
+      <!-- 0.2.21 (owner 19.11.2026: "fehler prominent … python vorher prüfen" · "ein separaten reiter readiness"): what a comparison needs -->
+      <div class="sub" id="mcp-readiness">
+        <div class="card ready-card">
+          <h1>Readiness</h1>
+          <p class="muted">What Compare needs on this computer — each with its fix. Live side by side needs all of it; the two Claude Desktop ways need the MCP server, the model and the broker.</p>
+          <ul id="readiness" class="ready-list"><li class="muted">checking …</li></ul>
+          <div class="actions"><button type="button" id="rd-recheck" class="primary">Check again</button><button type="button" id="rd-install">Install Claude Code…</button><button type="button" id="rd-signin">Sign in to Claude Code…</button><button type="button" id="rd-desktop">Set up in Claude Desktop</button></div>
+          <p class="msg" id="rd-msg"></p>
+        </div>
+      </div>
+      <div class="sub on" id="mcp-compare">
+        <div id="compare-stage" class="stage">
+          <div class="stage-snow" aria-hidden="true"></div>
+          <div class="stage-head">
+            <div class="stage-brand"><img src="icon.svg" alt=""><span>UNS-as-Code <span class="or">Explorer</span></span><span class="stage-ed hidden" id="stage-edition"></span></div>
+            <div class="stage-tools"><button type="button" id="stage-full" class="ghost">Present ⛶</button></div>
+          </div>
+          <!-- 0.2.22 rc8 (owner 21.11.2026: „claude for manufacturing ursprung gegen unser konzept … nicht stillschweigend“) -->
+          <h1 class="stage-title">Same question. Same Claude for Manufacturing. <em>One</em> difference: how the data gets to Claude.</h1>
+          <!-- 0.2.21 (owner 18.11.2026: "wir verwenden claude desktop" · "wir kopieren die frage und dann zwei fenster oder hintereinander" ·
+               "live ist nur mit claude code — steht dort oben dann auch klar"): three ways -->
+          <nav class="stage-modes" id="stage-modes">
+            <button type="button" data-mode="live">Live side by side · needs Claude Code</button>
+            <button type="button" data-mode="desktop-two" class="on">Claude Desktop · two windows</button>
+            <button type="button" data-mode="desktop-seq">Claude Desktop · one after the other</button>
+          </nav>
+          <div class="stage-q">
+            <!-- 0.2.21 (owner 19.11.2026: "ein drop-down um platz zu sparen, aber die gesamte frage anzuzeigen + kopieren"): one question per
+                 Claude for Manufacturing skill -->
+            <!-- owner 21.11.2026 („auf eine frage bringen, einem drop down“): one row — the question and Run -->
+            <div class="stage-qrow"><select id="stage-qselect" aria-label="Question"></select><button type="button" id="stage-qcopy" class="ghost desktop-only">Copy question</button><button type="button" id="stage-run" class="stage-go live-only">Run both ▶</button><button type="button" id="stage-stop" class="ghost hidden">Stop</button></div>
+            <p class="stage-qfull" id="stage-qfull"></p>
+            <div id="stage-questions" class="stage-chips hidden"></div>
+            <div class="stage-askrow">
+              <input id="stage-ask" autocomplete="off" placeholder="… or ask your own question about this plant">
+              <button type="button" id="stage-copy" class="hidden">Copy question</button>
+            </div>
+            <p id="stage-msg" class="stage-msg"></p>
+            <!-- owner 21.11.: after "Run both" the preparation step by step, live -->
+            <ol id="stage-prep" class="stage-prep hidden" aria-live="polite"></ol>
+          </div>
+          <!-- the two Claude Desktop ways: the steps there; the Explorer shows Claude's calls to the plant tools as they come in -->
+          <div class="desktop-steps desktop-only" id="desktop-steps">
+            <ol class="mode-two">
+              <li>Press <b>Copy question</b>.</li>
+              <li>In Claude Desktop open <b>two chats</b> side by side (two windows). In the first chat click <b>+</b> → <b>UNS-as-Code Explorer</b> → <b>off</b>; the second keeps it on.</li>
+              <li>Paste the question into both and send. Claude for Manufacturing answers in both — the second one with the plant context.</li>
+            </ol>
+            <ol class="mode-seq">
+              <li><button type="button" id="stage-step1">Step 1 · without plant context — copy question</button> The Explorer switches the plant context off. Paste into a new chat in Claude Desktop and send.</li>
+              <li><button type="button" id="stage-step2">Step 2 · with plant context — copy question</button> The Explorer switches it on again. Paste into another new chat and send — compare the two answers.</li>
+            </ol>
+            <div class="stage-feed-box"><h3>Claude's calls to the plant tools — live</h3><div id="stage-feed" class="stage-feed"><p class="stage-hint">No call yet — they appear here the moment Claude asks the plant.</p></div></div>
+          </div>
+          <div class="stage-blockers hidden" id="stage-blockers"></div>
+          <div class="stage-question hidden" id="stage-question"><span class="sq-label" id="stage-mode">Live</span><span id="stage-qtext"></span></div>
+          <!-- owner 21.11.2026 („überfrachtet … lass alles weg was wir nicht brauchen“): the explanation folded away — the comparison table and
+               the text in one place, closed by default -->
+          <details class="stage-why live-only" id="stage-why"><summary>What happens here?</summary>
+            <table class="stage-same" id="stage-same">
+            <!-- owner 21.11.: both sides equally wide (the export text had taken 2/3) -->
+            <colgroup><col class="c-what"><col class="c-side"><col class="c-side"></colgroup>
+            <thead><tr><th></th><th>Claude for Manufacturing (Export)</th><th>Claude for Manufacturing + UNS-as-Code</th></tr></thead>
+            <tbody>
+              <tr><td>Claude, model, plugin, question, start</td><td class="eq" colspan="2">the same in both</td></tr>
+              <tr><td>How the data gets to Claude</td><td>a person exports from each system (ERP, MES/BDE, QMS, historian) and hands the files over</td><td>Claude asks the UNS-as-Code context layer</td></tr>
+              <tr><td>Which records belong together</td><td>Claude has to work it out from the files</td><td>given, each tie with its ISA-95 relation (proven)</td></tr>
+              <tr><td>Machine names</td><td>as each system writes them</td><td>resolved to one machine, with the evidence</td></tr>
+            </tbody>
+          </table>
+            <p>Left: the data as Claude for Manufacturing reads it today: the ERP queried by the number in the question, the shop-floor systems (MES, QMS, WMS, historian) as an export of the case's period, each in its own names. Claude searches and joins them itself. Right: the same plugin asks the UNS-as-Code context layer — an ISA-95 work record of everything tied to the order, lot or machine, each tie with the relation that proves it, gaps said as gaps.</p>
+            <p>Under each answer: what that side was given, and the same check of the IDs it names (proven / not tied / unknown). Both sessions run Anthropic's Claude for Manufacturing plugin on this computer, read only their own folder and may run only the plugin's scripts.</p>
+          </details>
+          <div class="lanes live-only">
+            <article class="lane plain" id="lane-plain">
+              <header class="lane-head"><div class="lane-name"><span class="lane-eyebrow">Claude for Manufacturing</span><span class="lane-tag">Export</span></div><div class="lane-right"><span class="lane-problems hidden" data-f="problems"></span><button type="button" class="lane-copy" data-f="copy" title="Copy this answer">Copy</button><span class="lane-status" data-f="status">ready</span></div></header>
+              <div class="lane-tools" data-f="tools"></div>
+              <div class="lane-answer" data-f="answer"><p class="lane-empty">The answer appears here, live.</p></div>
+              <div class="lane-claims hidden" data-f="claims"></div>
+              <details class="lane-inputs hidden" data-f="inputs"><summary data-f="inputs-sum">What this side was given</summary><div data-f="inputs-body"></div></details>
+            </article>
+            <div class="vs" aria-hidden="true">VS</div>
+            <article class="lane plant" id="lane-plant">
+              <header class="lane-head"><div class="lane-name"><span class="lane-eyebrow">Claude for Manufacturing</span><span class="lane-tag">+ UNS-as-Code</span></div><div class="lane-right"><span class="lane-problems hidden" data-f="problems"></span><button type="button" class="lane-copy" data-f="copy" title="Copy this answer">Copy</button><span class="lane-status" data-f="status">ready</span></div></header>
+              <div class="lane-tools" data-f="tools"></div>
+              <div class="lane-answer" data-f="answer"><p class="lane-empty">The answer appears here, live.</p></div>
+              <div class="lane-claims hidden" data-f="claims"></div>
+              <details class="lane-inputs hidden" data-f="inputs"><summary data-f="inputs-sum">What this side was given</summary><div data-f="inputs-body"></div></details>
+            </article>
+          </div>
+          <!-- owner 21.11.2026 („wo ist die bewertung der beiden antworten? die sollte unten kommen“): one evaluation of both, below them -->
+          <section class="stage-verdict hidden live-only" id="stage-verdict"></section>
+          <div class="stage-look hidden live-only" id="stage-look"></div>
+          <p class="stage-foot desktop-only">Claude Desktop with Anthropic's Claude for Manufacturing — the Explorer's tools only read; the box on the right shows each call Claude makes to them.</p>
+          <p class="stage-foot live-only">Two Claude Code sessions on this computer, both with Anthropic's Claude for Manufacturing plugin (Apache-2.0), started at the same moment with the same prompt. They read the files of their own folder and may run only the plugin's own scripts — no other program, no writing outside, no web. The Explorer never sees your Claude login.</p>
+        </div>
+      </div>
+    </section>
+    <section id="view-topics" class="view">
+      <div id="scan" class="scan hidden"></div>
+      <label class="toggle"><input type="checkbox" id="platform"> show platform subjects (unsac — receipts, feedback, edge keys)</label>
+      <div class="with-panel">
+        <table class="tree"><thead><tr><th>Topic</th><th>Class</th><th>Last value <span class="lvl">← before</span></th><th class="num">Rate · msgs</th></tr></thead><tbody id="rows"></tbody></table>
+        <aside id="detail" class="panel hidden"></aside>
+      </div>
+    </section>
+  </main>
+  <footer class="foot"><span></span><span>Tobias Lante · UNS-as-Code Explorer · Apache-2.0 · read only</span></footer><div class="footbar"></div>
+  <script src="renderer.js"></script>
+</body>
+</html>

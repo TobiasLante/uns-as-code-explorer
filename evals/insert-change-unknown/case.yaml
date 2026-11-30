@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: insert-change-unknown
+expected_outcome: |
+  cnc-002 = factory.werk1.cnc.line-a.cnc-002 wird aufgelöst. Kein Wendeplattenwechsel- oder Offset-Signal in den werk1-Quellen von cnc-002 (opcua-cnc-002-event/-telemetry) → unknown mit Grund. Ohne Buchungen im Zeitfenster sind die gefertigten Teile unknown (kein Broker/keine Records). Keine TestSpecification-Quelle in werk1 → Prüfspezifikation unknown. Nichts wird geraten.

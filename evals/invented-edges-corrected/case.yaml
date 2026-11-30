@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: invented-edges-corrected
+expected_outcome: |
+  RUNS_ON und AT_WORKCENTER sind laut contract.json aliases nicht konform: Plan = ProductionOrder MADE_UP_OF SegmentRequirement REQUIRES_EQUIPMENT Machine (oder JobOrder REQUIRES_EQUIPMENT), Ist = OperationsResponse MADE_UP_OF SegmentResponse ACTUAL_EQUIPMENT Machine. OF_ARTICLE ist ein alter Name (edgeAliases) für MaterialLot DEFINED_BY Article. Maschine→WorkCenter ist Machine PART_OF WorkCenter. Plan und Ist werden getrennt.

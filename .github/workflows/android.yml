@@ -1,0 +1,88 @@
+# 0.2.12 (owner 11.11.2026: Android tablet, Samsung Tab S8 landscape): the tablet APK, built on the runner (Android SDK + JDK there).
+# The APK goes to the GitHub release of the tag, with its SHA-256 next to it (<file>.sha256).
+# Signed in the run when the secrets ANDROID_KEYSTORE_B64 + ANDROID_KEYSTORE_PASSWORD exist (one fixed key: an update installs over
+# the app and keeps its settings); without them the APK is uploaded unsigned and signed outside with that key.
+# Security audit 0.2.14 (finding 7): two jobs. "apk" checks out the tag and builds — npm install scripts and Gradle run there — with a
+# read-only token that is not kept in .git/config, and no secret. "release" builds nothing: it takes the APK over, signs it, writes the
+# SHA-256 and uploads; the write token goes only to its gh steps. The hand-over is an Actions CACHE entry of this run, deleted once the
+# APK is on the release — not an artifact: on 12.11. the two-job hand-over hit the account's artifact storage quota (owner 11.11.: no
+# artifacts that pile up). Actions pinned to commits.
+name: android
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { description: 'release tag to build and attach the APK to (e.g. v0.2.12-rc1)', required: true }
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # the tag also when started by hand (before: the branch the dispatch ran on)
+          ref: ${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm ci
+      - run: npm run sync
+        working-directory: apps/mobile
+      - run: ./gradlew --no-daemon assembleRelease
+        working-directory: apps/mobile/android
+      - name: hand the APK over (a cache entry of this run)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: apps/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          key: handover-apk-${{ github.run_id }}-${{ github.run_attempt }}
+  release:
+    needs: apk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # gh release upload
+      actions: write    # delete the hand-over cache entry
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: apps/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          key: handover-apk-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - name: sign (when the key is there)
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KSPW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          IN=apps/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          if [ -n "$KS" ]; then
+            trap 'rm -f ks.jks' EXIT
+            echo "$KS" | base64 -d > ks.jks
+            $BT/zipalign -p -f 4 $IN aligned.apk
+            $BT/apksigner sign --ks ks.jks --ks-pass env:KSPW --ks-key-alias explorer --out UNS-as-Code-Explorer-android-tablet.apk aligned.apk
+          else
+            cp $IN UNS-as-Code-Explorer-android-tablet-unsigned.apk
+          fi
+      - name: SHA-256 next to the APK
+        run: for f in UNS-as-Code-Explorer-android-tablet*.apk; do sha256sum "$f" > "$f.sha256"; done
+      - name: attach to the release (waits up to 10 min for it)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 20); do gh release view "$TAG" >/dev/null 2>&1 && break; sleep 30; done
+          gh release upload "$TAG" UNS-as-Code-Explorer-android-tablet*.apk UNS-as-Code-Explorer-android-tablet*.apk.sha256 --clobber
+      - name: drop the hand-over cache entry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh cache delete "handover-apk-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"

@@ -1,0 +1,65 @@
+{
+  "readAt": "2026-11-17T20:18:18Z",
+  "streams": [
+    {
+      "name": "BUSINESS",
+      "subjects": [
+        "business.>"
+      ],
+      "retention": "limits",
+      "max_msgs_per_subject": 1,
+      "messages": 2143496,
+      "num_subjects": 2143496,
+      "first_ts": "2026-11-09T15:30:25.676865502Z",
+      "last_ts": "2026-11-17T20:18:17.050681415Z"
+    },
+    {
+      "name": "FACTORY_TELEMETRY",
+      "subjects": [
+        "factory.*.telemetry.*",
+        "factory.*.*.telemetry.*",
+        "factory.*.*.*.telemetry.*",
+        "factory.*.*.*.*.telemetry.*",
+        "factory.*.*.*.*.*.telemetry.*",
+        "aggregate.>"
+      ],
+      "retention": "limits",
+      "max_msgs_per_subject": -1,
+      "messages": 59796,
+      "num_subjects": 56,
+      "first_ts": "2026-11-17T19:45:32.753600898Z",
+      "last_ts": "2026-11-17T20:18:19.153715632Z"
+    },
+    {
+      "name": "FACTORY_TRANSACTIONAL",
+      "subjects": [
+        "factory.*.event.*",
+        "factory.*.*.event.*",
+        "factory.*.*.*.event.*",
+        "factory.*.*.*.*.event.*",
+        "factory.*.*.*.*.*.event.*",
+        "discrepancy.*.constraint.>"
+      ],
+      "retention": "limits",
+      "max_msgs_per_subject": -1,
+      "messages": 2897,
+      "num_subjects": 37,
+      "first_ts": "2026-11-17T19:45:15.821270287Z",
+      "last_ts": "2026-11-17T20:18:19.14853317Z"
+    },
+    {
+      "name": "UNSAC_REPORTS",
+      "subjects": [
+        "unsac.feedback.>",
+        "unsac.receipt.>",
+        "unsac.edge-key.>"
+      ],
+      "retention": "limits",
+      "max_msgs_per_subject": 500,
+      "messages": 5019,
+      "num_subjects": 27,
+      "first_ts": "2026-10-20T15:30:19.482301866Z",
+      "last_ts": "2026-11-17T20:18:19.166159765Z"
+    }
+  ]
+}

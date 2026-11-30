@@ -1,0 +1,13 @@
+<svg width="512" height="512" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- UNS-as-Code Explorer: a topic tree under a magnifier. icon.png is this file at 512 px (rendered with headless Chromium). -->
+  <rect x="16" y="16" width="480" height="480" rx="96" fill="#14324a"/>
+  <g stroke="#7fd1c7" stroke-width="22" stroke-linecap="round" fill="none">
+    <path d="M140 132 V356 M140 196 H236 M140 276 H236 M140 356 H236"/>
+  </g>
+  <g fill="#7fd1c7">
+    <circle cx="140" cy="122" r="34"/>
+    <circle cx="252" cy="196" r="26"/><circle cx="252" cy="276" r="26"/><circle cx="252" cy="356" r="26"/>
+  </g>
+  <circle cx="370" cy="330" r="62" fill="none" stroke="#f4b860" stroke-width="26"/>
+  <path d="M414 376 L452 414" stroke="#f4b860" stroke-width="34" stroke-linecap="round"/>
+</svg>

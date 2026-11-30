@@ -1,0 +1,92 @@
+# 0.2.0 I1: the Windows builds (portable zip + per-user installer, no admin rights) on a Windows runner — building the NSIS installer
+# on Linux needs wine. Started by a tag v* or by hand (workflow_dispatch with the tag). The build checks out the tag itself.
+# owner 11.11.2026: the setup.exe goes to the GitHub release of the tag (15 old builds × 261 MB of Actions artifacts had filled the
+# storage quota and the setup.exe could not be uploaded) — with its SHA-256 next to it (<file>.sha256).
+# Security audit 0.2.14 (finding 7): two jobs. "build" runs npm (install scripts, electron-builder) with a read-only token that is not
+# kept in .git/config — no GH_TOKEN there either (electron-builder would try to publish by itself). "release" builds nothing: it takes
+# the setup.exe over, writes the SHA-256 and uploads; the write token goes only to its gh steps. The hand-over is an Actions CACHE entry
+# of this run (Windows → Linux), deleted once the file is on the release — not an artifact: on 12.11. the two-job hand-over hit the
+# account's artifact storage quota. Actions pinned to commits.
+name: windows
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { description: 'release tag to build and attach to (e.g. v0.2.12-rc2)', required: true }
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: npm ci
+      # owner 26.11.2026: the public setup carries the demo activation like the zip (2-hour key, optional e-mail) — the code from the
+      # secret EXPLORER_ACTIVATION_CODE (no secret: a build without activation); it is in every public download anyway, never in the repo
+      - name: the activation next to the exe
+        shell: bash
+        working-directory: apps/desktop
+        env:
+          CODE: ${{ secrets.EXPLORER_ACTIVATION_CODE }}
+        run: |
+          if [ -n "$CODE" ]; then
+            node -e 'require("fs").writeFileSync("explorer-defaults.json", JSON.stringify({ activation: { code: process.env.CODE, endpoints: ["https://keys.uns-as-code.com/v1/activate", "https://nats-demo.uns-as-code.com/v1/activate"] } }, null, 2) + "\n")'
+            echo "EXPLORER_DEFAULTS=explorer-defaults.json" >> "$GITHUB_ENV"   # relative to apps/desktop: package.mjs resolves it (a Windows path)
+          else echo "no activation secret: a build without the demo activation"; fi
+      - run: npm run pack:win-setup
+        working-directory: apps/desktop
+      - name: the setup holds the activation
+        shell: bash
+        working-directory: apps/desktop
+        run: if [ -n "${EXPLORER_DEFAULTS:-}" ]; then test -s release/win-unpacked/explorer-defaults.json || { echo "explorer-defaults.json missing in the build"; exit 1; }; fi
+      # 0.2.23-rc1: the Windows build dropped the skill, the extension and the skill zip from dist/claude (path form) — the setup is
+      # handed over only when what Compare and MCP / Claude read is in the build
+      - name: the build holds what the app reads
+        shell: bash
+        working-directory: apps/desktop
+        run: for f in dist/claude/unsac-context/SKILL.md dist/claude/uns-explorer.mcpb dist/claude/unsac-context.zip dist/claude/claude-for-manufacturing/.claude-plugin/plugin.json; do test -s "$f" || { echo "missing $f"; exit 1; }; done
+      - name: hand the setup over (a cache entry of this run, readable on Linux)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: apps/desktop/release/UNS-as-Code-Explorer-win-x64-setup.exe
+          key: handover-setup-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # gh release upload
+      actions: write    # delete the hand-over cache entry
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: apps/desktop/release/UNS-as-Code-Explorer-win-x64-setup.exe
+          key: handover-setup-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+      - name: SHA-256 next to the setup
+        working-directory: apps/desktop/release
+        run: sha256sum UNS-as-Code-Explorer-win-x64-setup.exe > UNS-as-Code-Explorer-win-x64-setup.exe.sha256
+      - name: attach to the release (waits up to 10 min for it)
+        working-directory: apps/desktop/release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 20); do gh release view "$TAG" >/dev/null 2>&1 && break; sleep 30; done
+          gh release upload "$TAG" UNS-as-Code-Explorer-win-x64-setup.exe UNS-as-Code-Explorer-win-x64-setup.exe.sha256 --clobber
+      - name: drop the hand-over cache entry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh cache delete "handover-setup-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"

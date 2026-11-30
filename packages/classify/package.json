@@ -1,0 +1,17 @@
+{
+  "name": "@uns-explorer/classify",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Telemetry vs transactional per topic, with its reason (connector hints + heuristics). No I/O.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts"
+  },
+  "dependencies": {
+    "@uns-explorer/decoder-api": "0.1.0"
+  }
+}

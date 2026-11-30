@@ -1,0 +1,26 @@
+{
+  "name": "@uns-explorer/mcp-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "UNS-as-Code Explorer as a read-only MCP server over stdio: the ISA-95 context of a plant (names, elements, joined records, follow, active limits, edge check) from the model git and the broker. Never writes.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "uns-explorer-mcp": "./src/main.ts"
+  },
+  "scripts": {
+    "start": "node --import tsx src/main.ts",
+    "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7",
+    "@uns-explorer/connector-api": "0.1.0",
+    "@uns-explorer/connector-nats": "0.1.0",
+    "@uns-explorer/decoder-json": "0.1.0",
+    "@uns-explorer/mcp": "0.1.0",
+    "@uns-explorer/model-git": "0.1.0",
+    "@uns-explorer/session": "0.1.0"
+  }
+}

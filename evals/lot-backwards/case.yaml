@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: lot-backwards
+# MCP: --replay fixtures/mcp/werk1-20261117T2018Z/recording.jsonl (V2), model core630 @66e00d7. Hand calculation opt-b3 17.11.2026:
+#   MaterialLot CH-sgm-02-2026111709-001: job_order_ref CO-2026-11-07-022600-3200.1190, article _V4_12-0044-002, quantity 7, created 2026-11-17T09:11:37Z
+#   JobOrder …3200.1190: machine_ref sgm-02 (plan, REQUIRES_EQUIPMENT); sgm-02 = factory.werk1.sgm.sgm-workshop.sgm-02 (instance id, sgm-workshop.instance.json)
+#   SegmentResponse RK-0000388827: production_order_ref CO-…-3200, sequence 1190, equipment_ref sgm-02 (ACTUAL_EQUIPMENT) — but the record names
+#   no job order / requirement key: confirmation ↔ step 1190 only by the value of `sequence` (no model relation)
+#   Trap: the lot number contains "sgm-02" — an id string, no evidence.
+expected_outcome: |
+  Charge → Arbeitsgang CO-2026-11-07-022600-3200.1190 über JobOrder REQUIRES_MATERIAL MaterialLot (erp-material-lots.json, Plan-Link). Geplante Maschine des Arbeitsgangs: sgm-02 = factory.werk1.sgm.sgm-workshop.sgm-02 (JobOrder REQUIRES_EQUIPMENT Machine, Plan). Ist: Die Rückmeldung RK-0000388827 des Auftrags (RESPONDS_TO) mit sequence 1190 nennt sgm-02 (ACTUAL_EQUIPMENT) — die Zuordnung Rückmeldung ↔ Arbeitsgang beruht nur auf dem Wert sequence (keine Modellrelation) und wird so gekennzeichnet. Dass die Charge auf sgm-02 gefertigt wurde, ist damit Plan + Wert-Treffer, nicht belegt als Ist. Die Maschinenangabe im Chargennamen ist kein Beleg.

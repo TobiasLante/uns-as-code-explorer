@@ -1,0 +1,27 @@
+{
+  "name": "@uns-explorer/session",
+  "version": "0.1.0",
+  "private": true,
+  "description": "One broker session: connector to topic tree, decoding, classification, quality samples, model resolution and the record index. No UI, no Electron.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts"
+  },
+  "dependencies": {
+    "@uns-explorer/core": "0.1.0",
+    "@uns-explorer/connector-api": "0.1.0",
+    "@uns-explorer/decoder-api": "0.1.0",
+    "@uns-explorer/classify": "0.1.0",
+    "@uns-explorer/quality": "0.1.0",
+    "@uns-explorer/model-git": "0.1.0",
+    "@uns-explorer/model-match": "0.1.0",
+    "@uns-explorer/records": "0.1.0"
+  },
+  "devDependencies": {
+    "@uns-explorer/decoder-json": "0.1.0"
+  }
+}

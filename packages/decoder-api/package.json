@@ -1,0 +1,17 @@
+{
+  "name": "@uns-explorer/decoder-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The interface every payload decoder implements: canDecode(msg), decode(msg) to a value tree.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts"
+  },
+  "dependencies": {
+    "@uns-explorer/core": "0.1.0"
+  }
+}

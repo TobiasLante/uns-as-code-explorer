@@ -1,0 +1,19 @@
+{
+  "name": "@uns-explorer/connector-kafka",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Kafka connector (kafkajs), implements connector-api.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts"
+  },
+  "dependencies": {
+    "@uns-explorer/core": "0.1.0",
+    "@uns-explorer/connector-api": "0.1.0",
+    "kafkajs": "2.2.4"
+  }
+}

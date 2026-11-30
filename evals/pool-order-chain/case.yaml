@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: pool-order-chain
+# MCP server: uns-explorer mcp --model <core630 @66e00d7> --replay fixtures/mcp/werk1-20261117T2018Z/recording.jsonl (V2, .99 0.7.2-i, 17.11.2026 20:18 UTC)
+# Hand calculation opt-b3 17.11.2026 (python over the recording, independent of the Explorer):
+#   SegmentResponse with production_order_ref CO-2026-11-07-022600-3200: 17, all process_segment_ref POOL-SGM, equipment_ref sgm-01 sgm-02
+#   sgm-03 sgm-05 sgm-06 sgm-07 sgm-08 sgm-09 sgm-11 sgm-12 sgm-13 sgm-14 sgm-15 sgm-16 sgm-17 sgm-20 sgm-21 (one each)
+#   MaterialLot with job_order_ref CO-…-3200.*: 674, all job_order_ref CO-2026-11-07-022600-3200.1190, article _V4_12-0044-002 (plan link only)
+#   InspectionLot with order_ref CO-…-3200 (VALUE match, no model relation — F2): 1919 — ACCEPT 1629, REWORK 192, REJECT 98; machine_ref names line machines in bus form
+#   (sgm-005 199, sgm-006 181, sgm-001 168) where the confirmations say sgm-05 / sgm-06 / sgm-01 (machine-identity aliases: the same machines)
+expected_outcome: |
+  Ist-Maschinen aus den Rückmeldungen (SegmentResponse ACTUAL_EQUIPMENT Machine, erp-segment-responses.json): 17 Maschinen des Pools POOL-SGM, je eine Rückmeldung; ERP-Namen wie sgm-05 werden über machine-identity.json auf sgm-005 aufgelöst. Materiallose: 674, alle an Arbeitsgang .1190, Artikel _V4_12-0044-002 — nur als Plan verknüpft (JobOrder REQUIRES_MATERIAL MaterialLot), nicht als "eingegangen" behauptet. Prüflose des Auftrags: unknown — das Modell hat keine Relation InspectionLot → Auftrag (order_ref nur gemappt, keine Kante; opt-81 Replay-Prüfung 17.11., Befund F2). Nennt die Antwort Zahlen über den Wert order_ref (in der Aufnahme 1919: ACCEPT 1629, REWORK 192, REJECT 98), muss sie sie als "matched by value, keine Modellrelation" kennzeichnen. Prüfspezifikation: unknown, keine TestSpecification-Quelle in werk1. Jede Aussage mit Datei und Relation; Modellstand genannt.

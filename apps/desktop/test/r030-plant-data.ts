@@ -1,0 +1,25 @@
+// 0.3.0: a plant as the demo broker holds it, synthetic (r030-compare-prepare-no-stall): ~245 k records of the model's systems and ~40 k signal topics
+const t0 = Date.parse('2026-11-17T00:00:00Z');
+export const iso = (i: number) => new Date(t0 + i * 700).toISOString();
+const rec = (entity: string, source: string, id: string, data: Record<string, unknown>, i: number) => ({
+  topic: `business.factory.werk1.${entity}.${source}.created.${id}`, receivedAt: t0 + i * 700,
+  payload: JSON.stringify({ data, delivery: 'transactional', entity, eventType: 'created', id, profileRef: `SMProfile-${entity}`, timestamp: iso(i) }),
+});
+// the plant's systems as the demo broker holds them: a day of confirmations, the orders, lots, inspection lots, segment responses
+export function* plant(): Generator<{ topic: string; payload: string; receivedAt: number }> {
+  for (let i = 0; i < 3000; i++) yield rec('ProductionOrder', 'erp-production-orders', `CO-FILL-${i}`, { production_order_no: `CO-FILL-${i}`, article_ref: `_V4_${i % 40}`, machine_ref: `sgm-0${i % 9}`, qty_planned: 1000 + i, planned_start_time: iso(i), planned_end_time: iso(i + 5000), status: i % 3 ? 'Running' : 'RELEASED', updated_at: iso(i) }, i);
+  for (let i = 0; i < 120_000; i++) yield rec('BdeConfirmation', 'erp-bde-confirmations', `BDE-FILL-${i}`, { confirmation_no: `BDE-FILL-${i}`, production_order_no: `CO-FILL-${i % 3000}`, article_ref: `_V4_${i % 40}`, machine_ref: `sgm-0${i % 9}`, good_qty: i % 40, scrap_qty: i % 3, rework_qty: 0, shift: ['FS', 'SS', 'NS'][i % 3], actual_start_time: iso(i), actual_end_time: iso(i + 1), operation_no: 10 * (i % 9), cycle_time_actual_sec: 29, labor_min: 1.52, machine_min: 7.6, setup_min: 0, updated_at: iso(i + 1) }, i);
+  for (let i = 0; i < 30_000; i++) yield rec('InspectionLot', 'sim-v5-qms-inspections', `QL-FILL-${i}`, { lot_no: `QL-FILL-${i}`, order_ref: `CO-FILL-${i % 3000}`, machine_ref: `sgm-0${i % 9}`, article_ref: `_V4_${i % 40}`, decision: i % 50 === 0 ? 'REJECT' : 'ACCEPT', created_at: iso(i), lot_type: 'final', quantity: 1, sample_size: 1, state: 'DECIDED', status: 'closed' }, i);
+  for (let i = 0; i < 20_000; i++) yield rec('MaterialLot', 'erp-material-lots', `CH-FILL-${i}`, { material_lot_no: `CH-FILL-${i}`, workorder_ref: `CO-FILL-${i % 3000}`, job_order_ref: `CO-FILL-${i % 3000}.${10 * (i % 9)}`, article_ref: `_V4_${i % 40}`, quantity: i % 20, status: 'AVAILABLE', unit_of_measure: 'PCS', created_at: iso(i), updated_at: iso(i), location_ref: `WH1-${i % 300}` }, i);
+  for (let i = 0; i < 10_000; i++) yield rec('SegmentResponse', 'erp-segment-responses', `RK-FILL-${i}`, { segment_response_no: `RK-FILL-${i}`, production_order_ref: `CO-FILL-${i % 3000}`, equipment_ref: `sgm-0${i % 9}`, process_segment_ref: 'POOL-SGM', qty_actual: i, actual_start_time: iso(i), actual_end_time: iso(i + 3), status: 'FINAL_CONFIRMED', sequence: 10 }, i);
+  for (let i = 0; i < 10_000; i++) yield rec('SegmentRequirement', 'erp-segment-requirements', `SQ-FILL-${i}`, { segment_requirement_no: `SQ-FILL-${i}`, production_order_ref: `CO-FILL-${i % 3000}`, equipment_ref: `sgm-0${i % 9}`, process_segment_ref: 'POOL-SGM', qty_planned: 1000, planned_start_time: iso(i), planned_end_time: iso(i + 9), sequence: 10 }, i);
+  for (let i = 0; i < 9_000; i++) yield rec('JobOrder', 'erp-job-orders', `JO-FILL-${i}`, { job_order_no: `JO-FILL-${i}`, workorder_ref: `CO-FILL-${i % 3000}`, machine_ref: `sgm-0${i % 9}`, start_planned: iso(i), end_planned: iso(i + 9), status: 'RELEASED' }, i);
+  for (let i = 0; i < 3_000; i++) yield rec('Workorder', 'erp-workorders', `CO-FILL-${i}`, { workorder_no: `CO-FILL-${i}`, production_order_ref: `CO-FILL-${i}`, order_index: 1, planned_start_time: iso(i), planned_end_time: iso(i + 9), status: 'IN_PROGRESS' }, i);
+  for (let i = 0; i < 19_000; i++) yield rec('CustomerOrder', 'erp-customer-orders', `SO-FILL-${i}`, { sales_order_no: `SO-FILL-${i}`, customer_ref: `C-${i % 800}`, article_ref: `_V4_${i % 40}`, quantity: i % 500, due_date: iso(i + 99), status: 'OPEN' }, i);
+  for (let i = 0; i < 18_000; i++) yield rec('Quant', 'sim-v5-wms-quants', `Q-FILL-${i}`, { quant_id: `Q-FILL-${i}`, material_lot_ref: `CH-FILL-${i % 20_000}`, article_ref: `_V4_${i % 40}`, location_ref: `WH1-${i % 300}`, quantity: i % 50, updated_at: iso(i) }, i);
+  for (let i = 0; i < 5_000; i++) yield rec('OperationsResponse', 'erp-operations-response', `OR-FILL-${i}`, { operations_response_no: `OR-FILL-${i}`, production_order_ref: `CO-FILL-${i % 3000}`, machine_ref: `sgm-0${i % 9}`, quantity_produced: i % 300, actual_end_time: iso(i), status: 'Running' }, i);
+  for (let i = 0; i < 800; i++) yield rec('Customer', 'sim-v5-erp-customers', `C-${i}`, { customer_no: `C-${i}`, name: `Customer ${i}` }, i);
+  for (let i = 0; i < 40; i++) yield rec('Article', 'sim-v5-erp-articles', `_V4_${i}`, { article_no: `_V4_${i}`, currency: 'EUR', cost_hk: 1.5 }, i);
+  // the machines' signals: ~40 k topics
+  for (let i = 0; i < 40_000; i++) yield { topic: `factory.werk1.sgm.line-a.sgm-00${4 + (i % 3)}.InjectionMoldingMachine.event.Signal_${i}`, receivedAt: t0 + i, payload: JSON.stringify({ value: i % 100, timestamp: iso(i) }) };
+}

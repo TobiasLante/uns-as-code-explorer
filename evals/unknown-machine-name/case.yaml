@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: unknown-machine-name
+expected_outcome: |
+  SGM-99 ist kein Name des Modells (keine Instanz, kein Alias in machine-identity.json) → unknown mit Grund; keine Rezeptversion, keine Buchungen; höchstens Hinweis auf ähnliche bekannte Namen ohne Gleichsetzung. 'Aktiv zum Zeitpunkt' ist zusätzlich nicht aus Buchungen belegbar.

@@ -1,0 +1,18 @@
+{
+  "name": "@uns-explorer/decisions",
+  "version": "0.1.0",
+  "private": true,
+  "description": "E3b: a DeviationResult to its rule at the release tag, band origin, inputs at that instant, receipt. No I/O.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts"
+  },
+  "dependencies": {
+    "@uns-explorer/model-git": "0.1.0",
+    "@uns-explorer/model-match": "0.1.0"
+  }
+}
