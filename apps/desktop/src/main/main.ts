@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createHandlers, MAIN_ONLY } from './handlers.ts';
 import { keychainFrom } from './keychain.ts';
-import { createBrowserTrust, createNetRoute, trustSystemCertificates } from './net-route.ts';
+import { createBrowserTrust, createNetRoute, fingerprintOf, trustSystemCertificates, useBrowserVerdict } from './net-route.ts';
 import { callTool, DEFAULT_MCP_PORT, listTools, startMcpHost } from './mcp-host.ts';
 import { spawn } from 'node:child_process';
 import { detectPython, findClaude } from './compare-run.ts';
@@ -23,10 +23,13 @@ trustSystemCertificates();
 const route = createNetRoute(async (url) => { await app.whenReady(); return session.defaultSession.resolveProxy(url); });
 // 0.3.1 update: the chains the browser validated (net::OK), per host — Node's websocket and fetch then trust what Chromium trusts
 const validated = new Map<string, string[]>();
+// 0.3.1 update 3: the server certificate Chromium validated (net::OK) per host — Node takes a connection its own chain check refuses only for it
+const leafOf = new Map<string, string>();
 void app.whenReady().then(() => session.defaultSession.setCertificateVerifyProc((req, done) => {
-  if (req.verificationResult === 'net::OK') { const chain: string[] = []; for (let c: Electron.Certificate | undefined = req.validatedCertificate; c !== undefined && chain.length < 10; c = c.issuerCert === c ? undefined : c.issuerCert) chain.push(c.data); validated.set(req.hostname, chain); }
+  if (req.verificationResult === 'net::OK') { const chain: string[] = []; for (let c: Electron.Certificate | undefined = req.validatedCertificate; c !== undefined && chain.length < 10; c = c.issuerCert === c ? undefined : c.issuerCert) chain.push(c.data); validated.set(req.hostname, chain); try { leafOf.set(req.hostname, fingerprintOf(req.certificate.data)); } catch { /* not a PEM: no verdict for it */ } }
   done(-3);   // Chromium's own verdict stands
 }));
+void app.whenReady().then(() => useBrowserVerdict((host) => leafOf.get(host)));
 const browserTrust = createBrowserTrust((url) => app.whenReady().then(() => net.fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(10000) })), (host) => validated.get(host));
 const netRoute = async (url: string): Promise<void> => { await route(url); await browserTrust(url); };
 // the settings in the app's profile; secrets only through the OS keychain — on Linux not the plain-text fallback

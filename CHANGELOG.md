@@ -11,9 +11,10 @@
 - **Activation goes the browser's way.** Activate and the update check now use the network stack of Chrome/Edge inside the app: where
   the browser on this computer reaches the internet, the activation does too (the Windows certificate store, the proxy and its
   sign-in). When it still fails, the message names the reason (for example a certificate or a proxy sign-in) to give to your IT.
-- **The demo plant connects where the browser trusts the connection.** On a computer whose company checks encrypted traffic with its own
-  certificate, the app's connection to the broker now trusts what the browser trusts for that address — only a certificate chain the
-  browser itself accepted. A connection that still fails names the reason.
+- **The demo plant connects where the browser accepts the connection.** On a computer whose company checks encrypted traffic with its
+  own certificates (TLS inspection), the chain it hands out can hold a certificate the app's own check refuses (for example an expired
+  one the browser routes around). The app now takes the browser's verdict for its own connections: a server certificate the browser
+  validated for that address is accepted, any other stays refused. A connection that still fails names the reason.
 - **Security: two libraries updated.** cross-spawn 7.0.6 → 7.1.2 (critical, GHSA-ghv9-86vm-4v8m: command injection on Windows when a
   batch file is started) and ws 8.22.0 → 8.23.1 (high advisory for 8.0.0–8.22.2). Both were in 0.3.0; please update.
 

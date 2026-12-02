@@ -5,8 +5,10 @@
 // from the system; the main process now does the same: the system's certificate store is trusted next to Node's own list, and before
 // each outgoing connection the route the system gives that URL (Electron's session.resolveProxy: Windows settings, PAC, bypass list) is set
 // as Node's global proxy.
+import { X509Certificate } from 'node:crypto';
 import http from 'node:http';
 import tls from 'node:tls';
+import { Agent, buildConnector, setGlobalDispatcher } from 'undici';
 
 // the app runs on Electron 45's Node 24.22, where these exist; the repo's @types/node is the test runtime's and does not name them yet
 type Tls24 = typeof tls & { getCACertificates(type?: 'default' | 'system' | 'bundled' | 'extra'): string[]; setDefaultCACertificates(certs: string[]): void };
@@ -89,4 +91,31 @@ export function createBrowserTrust(probe: (url: string) => Promise<unknown>, cha
     done.add(u.host);
     return trust(caOfChain(chain));
   };
+}
+
+/** the SHA-256 fingerprint of a PEM certificate, in the form Node's peer certificate gives it (AA:BB:…) */
+export const fingerprintOf = (pem: string): string => new X509Certificate(pem).fingerprint256;
+
+/** 0.3.1 update 3 (owner's laptop: "connection closed (CERT_HAS_EXPIRED: certificate has expired)" for wss://nats-demo… while the
+ *  browser on the same computer accepts the connection): the company's TLS inspection hands out a chain with an expired certificate in
+ *  it; Chromium builds another, valid path through the Windows store, Node's TLS cannot. For the main process's own connections the
+ *  browser's verdict decides: a connection Node's chain check refuses is taken only when its server certificate is exactly the one
+ *  Chromium validated with net::OK for that host (`leafOf`: host → SHA-256 fingerprint). Anything else stays refused with Node's reason */
+export function browserVerdictConnector(leafOf: (host: string) => string | undefined): buildConnector.connector {
+  const base = buildConnector({ rejectUnauthorized: false });
+  return (opts, cb) => base(opts, (err, socket) => {
+    if (err !== null || socket === null) { cb(err ?? new Error('no socket'), null); return; }
+    const s = socket as tls.TLSSocket;
+    if (s.encrypted !== true || s.authorized) { cb(null, s); return; }
+    const fp = s.getPeerCertificate()?.fingerprint256;
+    if (fp !== undefined && fp === leafOf(opts.hostname)) { cb(null, s); return; }
+    const code = String(s.authorizationError ?? 'UNABLE_TO_VERIFY');
+    s.destroy();
+    cb(Object.assign(new Error(code), { code }), null);
+  });
+}
+
+/** sets the main process's global dispatcher (fetch, WebSocket) to one that takes the browser's verdict (browserVerdictConnector) */
+export function useBrowserVerdict(leafOf: (host: string) => string | undefined): void {
+  setGlobalDispatcher(new Agent({ connect: browserVerdictConnector(leafOf) }));
 }
