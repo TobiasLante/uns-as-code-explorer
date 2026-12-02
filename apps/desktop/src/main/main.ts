@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createHandlers, MAIN_ONLY } from './handlers.ts';
 import { keychainFrom } from './keychain.ts';
-import { createNetRoute, trustSystemCertificates } from './net-route.ts';
+import { createBrowserTrust, createNetRoute, trustSystemCertificates } from './net-route.ts';
 import { callTool, DEFAULT_MCP_PORT, listTools, startMcpHost } from './mcp-host.ts';
 import { spawn } from 'node:child_process';
 import { detectPython, findClaude } from './compare-run.ts';
@@ -20,7 +20,15 @@ protocol.registerSchemesAsPrivileged([{ scheme: APP_SCHEME, privileges: { standa
 // 02.12.2026 company networks: the system's certificate store (a company's TLS inspection puts its root there) and, before each outgoing
 // connection, the route the system gives that URL (Windows proxy settings, PAC, bypass list) — as a browser does (net-route.ts)
 trustSystemCertificates();
-const netRoute = createNetRoute(async (url) => { await app.whenReady(); return session.defaultSession.resolveProxy(url); });
+const route = createNetRoute(async (url) => { await app.whenReady(); return session.defaultSession.resolveProxy(url); });
+// 0.3.1 update: the chains the browser validated (net::OK), per host — Node's websocket and fetch then trust what Chromium trusts
+const validated = new Map<string, string[]>();
+void app.whenReady().then(() => session.defaultSession.setCertificateVerifyProc((req, done) => {
+  if (req.verificationResult === 'net::OK') { const chain: string[] = []; for (let c: Electron.Certificate | undefined = req.validatedCertificate; c !== undefined && chain.length < 10; c = c.issuerCert === c ? undefined : c.issuerCert) chain.push(c.data); validated.set(req.hostname, chain); }
+  done(-3);   // Chromium's own verdict stands
+}));
+const browserTrust = createBrowserTrust((url) => app.whenReady().then(() => net.fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(10000) })), (host) => validated.get(host));
+const netRoute = async (url: string): Promise<void> => { await route(url); await browserTrust(url); };
 // the settings in the app's profile; secrets only through the OS keychain — on Linux not the plain-text fallback
 const handlers = createHandlers({
   netRoute,

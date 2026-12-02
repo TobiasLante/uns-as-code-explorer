@@ -53,3 +53,17 @@ test('A3 an activation that reaches the key service still keeps its key', async 
     assert.equal(r.until, '2099-01-01T00:00:00Z');
   } finally { rmSync(p.dir, { recursive: true, force: true }); }
 });
+
+test('A4 the browser trust bridge adds the CA certificates of a chain the browser validated, once per host, never the leaf', async () => {
+  const { createBrowserTrust, caOfChain } = await import('../src/main/net-route.ts');
+  const leaf = '-----BEGIN CERTIFICATE-----\nLEAF\n-----END CERTIFICATE-----', root = '-----BEGIN CERTIFICATE-----\nROOT\n-----END CERTIFICATE-----';
+  assert.deepEqual(caOfChain([leaf, root]), [root]);
+  const probed: string[] = [], trusted: string[][] = [];
+  const bridge = createBrowserTrust(async (u) => { probed.push(u); }, (h) => (h === 'nats-demo.uns-as-code.com' ? [leaf, root] : undefined), (p) => { trusted.push(p); return p.length; });
+  assert.equal(await bridge('wss://nats-demo.uns-as-code.com'), 1);
+  assert.equal(await bridge('wss://nats-demo.uns-as-code.com/'), 0, 'once per host');
+  assert.equal(await bridge('nats://broker.plant:4222'), 0, 'raw TCP is not asked');
+  assert.equal(await bridge('https://unknown.example/'), 0, 'a chain the browser did not validate adds nothing');
+  assert.deepEqual(probed, ['https://nats-demo.uns-as-code.com/', 'https://unknown.example/']);
+  assert.deepEqual(trusted, [[root]]);
+});

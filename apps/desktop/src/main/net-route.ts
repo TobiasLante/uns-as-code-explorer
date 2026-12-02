@@ -66,3 +66,27 @@ export function trustSystemCertificates(system: () => string[] = () => tls24.get
     return 0;
   }
 }
+
+/** the CA certificates of a chain the browser validated (leaf first, as Electron's verify proc gives it) — all but the leaf */
+export function caOfChain(chain: readonly string[]): string[] {
+  return chain.slice(1).filter((p) => p.includes('BEGIN CERTIFICATE'));
+}
+
+/** 0.3.1 update (owner's laptop: the activation over net.fetch went through, the demo broker's websocket over Node did not — "connection
+ *  closed"): Node trusts for a host what the browser trusted for it. Before a connection, the host is asked once over the browser's
+ *  network stack (`probe`, Electron's net.fetch); the chain Chromium validated with net::OK for it (`chainOf`, from the session's
+ *  certificate verify proc) is added to Node's CA list (`trust`). Only what Chromium itself accepted is added, never a chain it refused */
+export function createBrowserTrust(probe: (url: string) => Promise<unknown>, chainOf: (host: string) => readonly string[] | undefined,
+  trust: (pems: string[]) => number = (pems) => trustSystemCertificates(() => pems)): (url: string) => Promise<number> {
+  const done = new Set<string>();
+  return async (url: string) => {
+    let u: URL;
+    try { u = new URL(url); } catch { return 0; }
+    if (!['https:', 'wss:'].includes(u.protocol) || done.has(u.host)) return 0;
+    try { await probe(`https://${u.host}/`); } catch { /* the chain is known once the handshake ran, whatever the answer */ }
+    const chain = chainOf(u.hostname);
+    if (chain === undefined) return 0;
+    done.add(u.host);
+    return trust(caOfChain(chain));
+  };
+}

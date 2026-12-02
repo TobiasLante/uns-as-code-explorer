@@ -552,6 +552,11 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
       } catch (e) {
         // 0.2.20-rc5 (owner 18.11.2026: "sagen, dass der broker zu ist"): the demo at its connection cap is said in plain words
         if (e instanceof ConnectError && e.reason === 'full' && isDemo(req.url)) return { ok: false, reason: 'full', message: 'The demo broker is full right now — please try again later.' };
+        // 0.3.1 update: a websocket that fails says only "connection closed" — the same host asked over Node's fetch names the reason
+        if (e instanceof ConnectError && /^wss?:/.test(req.url) && e.reason === 'other') {
+          const why = await fetch(req.url.replace(/^ws/, 'http'), { method: 'HEAD', signal: AbortSignal.timeout(8000) }).then(() => undefined, (x: unknown) => netReason(x));
+          return { ok: false, reason: e.reason, message: why === undefined ? e.message : `${e.message} (${why})` };
+        }
         if (e instanceof ConnectError) return { ok: false, reason: e.reason, message: e.message };
         return { ok: false, reason: 'other', message: (e as Error).message };
       }
