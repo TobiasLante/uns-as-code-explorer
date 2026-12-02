@@ -154,6 +154,13 @@ function activationOf(file: string | undefined): { code: string; endpoints: stri
 }
 /** an issuing endpoint is contacted over https only — or on this computer (the tests' fake) */
 const issuerAllowed = (u: string): boolean => { try { const x = new URL(u); return x.protocol === 'https:' || (x.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(x.hostname)); } catch { return false; } };
+/** why a request did not get through, as short as the error says it: the code and text of its cause (Node: UNABLE_TO_GET_ISSUER_CERT_LOCALLY,
+ *  ENOTFOUND …; Electron's net.fetch: net::ERR_…) — a person can tell their IT what failed */
+function netReason(e: unknown): string {
+  const c = (e as { cause?: { code?: unknown; message?: unknown } } | undefined)?.cause;
+  const parts = [c?.code, c?.message ?? (e as Error | undefined)?.message].filter((x): x is string => typeof x === 'string' && x !== '' && x !== 'fetch failed');
+  return [...new Set(parts)].join(': ').slice(0, 160) || 'no answer';
+}
 const EMAIL = /^[^\s@<>]{1,64}@[^\s@<>]{1,190}\.[^\s@<>]{2,}$/;
 const uuid4 = (): string => globalThis.crypto.randomUUID();
 /** 0.2.21: the version of the consent text in the activation dialog (index.html #act-consent) — changed together with the text */
@@ -616,7 +623,8 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
         if (!issuerAllowed(url)) continue;
         await env.netRoute?.(url);
         let res: Response;
-        try { res = await f(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) }); } catch { continue; }
+        // 0.3.2 (owner's laptop: "cannot be reached" while Windows reached the service): the reason goes into the message
+        try { res = await f(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) }); } catch (e) { last = `The key service cannot be reached right now (${netReason(e)}) — check the internet connection and try again.`; continue; }
         const j = await res.json().catch(() => ({})) as { key?: unknown; until?: unknown; retryAfter?: unknown };
         if (res.status === 200 && typeof j.key === 'string' && j.key.split('.').length === 3) {
           const enc = await seal(j.key);

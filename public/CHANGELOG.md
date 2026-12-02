@@ -8,6 +8,9 @@
   only way out and that opens every TLS connection with its own root certificate: activation, update check and the demo plant go through
   it; a broker Windows sends past the proxy is still reached directly. The addresses an IT department may need to allow are in the README
   ("In a company network").
+- **Activation goes the browser's way.** Activate and the update check now use the network stack of Chrome/Edge inside the app: where
+  the browser on this computer reaches the internet, the activation does too (the Windows certificate store, the proxy and its
+  sign-in). When it still fails, the message names the reason (for example a certificate or a proxy sign-in) to give to your IT.
 - **Security: two libraries updated.** cross-spawn 7.0.6 → 7.1.2 (critical, GHSA-ghv9-86vm-4v8m: command injection on Windows when a
   batch file is started) and ws 8.22.0 → 8.23.1 (high advisory for 8.0.0–8.22.2). Both were in 0.3.0; please update.
 

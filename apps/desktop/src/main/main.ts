@@ -1,5 +1,5 @@
 // UNS-as-Code Explorer — the Electron main process. Read only: it never publishes and never writes to the model git.
-import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, safeStorage, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, safeStorage, session, shell } from 'electron';
 import type { MenuItemConstructorOptions } from 'electron';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -24,6 +24,9 @@ const netRoute = createNetRoute(async (url) => { await app.whenReady(); return s
 // the settings in the app's profile; secrets only through the OS keychain — on Linux not the plain-text fallback
 const handlers = createHandlers({
   netRoute,
+  // 0.3.2 (owner's laptop: Windows reached the key service, 0.3.1's Node fetch did not): the activation and the update check go the
+  // browser's way — Electron's net.fetch is Chrome's network stack (the Windows certificate store, the proxy and its sign-in)
+  fetcher: (...a: Parameters<typeof fetch>) => app.whenReady().then(() => net.fetch(String(a[0]), a[1])),
   settingsFile: join(app.getPath('userData'), 'settings.json'),
   appVersion: app.getVersion(),   // 0.2.0 U1
   cacheDir: join(app.getPath('userData'), 'models'),
