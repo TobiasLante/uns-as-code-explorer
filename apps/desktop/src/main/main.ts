@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createHandlers, MAIN_ONLY } from './handlers.ts';
 import { keychainFrom } from './keychain.ts';
+import { createNetRoute, trustSystemCertificates } from './net-route.ts';
 import { callTool, DEFAULT_MCP_PORT, listTools, startMcpHost } from './mcp-host.ts';
 import { spawn } from 'node:child_process';
 import { detectPython, findClaude } from './compare-run.ts';
@@ -16,8 +17,13 @@ import { APP_PAGE, APP_SCHEME, appFileFor, contentTypeOf, denyAllPermissions, ex
 // files, not the disk. Standard + secure: an origin of its own (the page's localStorage), a secure context.
 protocol.registerSchemesAsPrivileged([{ scheme: APP_SCHEME, privileges: { standard: true, secure: true } }]);
 
+// 02.12.2026 company networks: the system's certificate store (a company's TLS inspection puts its root there) and, before each outgoing
+// connection, the route the system gives that URL (Windows proxy settings, PAC, bypass list) — as a browser does (net-route.ts)
+trustSystemCertificates();
+const netRoute = createNetRoute(async (url) => { await app.whenReady(); return session.defaultSession.resolveProxy(url); });
 // the settings in the app's profile; secrets only through the OS keychain — on Linux not the plain-text fallback
 const handlers = createHandlers({
+  netRoute,
   settingsFile: join(app.getPath('userData'), 'settings.json'),
   appVersion: app.getVersion(),   // 0.2.0 U1
   cacheDir: join(app.getPath('userData'), 'models'),

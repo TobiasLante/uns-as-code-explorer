@@ -1,6 +1,6 @@
 {
   "name": "uns-as-code-explorer",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "UNS-as-Code Explorer — read-only desktop explorer for UNS brokers (MQTT, NATS, Kafka) with UNS-as-Code model semantics",
   "license": "Apache-2.0",

@@ -1,7 +1,7 @@
 // What the main process answers to the page. Electron registers these with ipcMain; the UI smoke test calls them directly.
 import { questionPaths } from './question-paths.ts';
 import { createAvroDecoder } from '@uns-explorer/decoder-avro';
-import { checkUpdate } from './update.ts';
+import { checkUpdate, LATEST_API } from './update.ts';
 import { ConnectError } from '@uns-explorer/connector-api';
 import type { ConnectOptions, Connector } from '@uns-explorer/connector-api';
 import { createNatsConnector } from '@uns-explorer/connector-nats';
@@ -60,6 +60,8 @@ export interface HandlerEnv {
   fullScreen?: (on?: boolean) => boolean;
   settingsFile?: string; cacheDir?: string; crypt?: Crypt; defaultsFile?: string; appVersion?: string; fetcher?: typeof fetch;
   connectorFor?: (kind: BrokerKind) => Connector;
+  /** 02.12.2026 company networks: before an outgoing connection, the system's route for that URL (proxy, certificates) — net-route.ts */
+  netRoute?: (url: string) => Promise<void>;
   fetchModel?: typeof fetchRemote;
   /** 0.2.19 (18.11.2026): the MCP host (mcp-host.ts, given by main.ts — node:http stays out of the tablet's bundle); with it the host starts
    *  with the handlers, on the app's own session and model. Without it (tests, the tablet) mcpStatus says it is not available */
@@ -304,6 +306,7 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
     if (env.cacheDir === undefined) throw new Error('this build reads local folders only');
     // tokenOrigin: Captain B (model-git sends the token to this origin only, only over https)
     const opts: Parameters<typeof fetchRemote>[2] & { tokenOrigin?: string } = auth.token !== undefined ? { token: auth.token, tokenOrigin: auth.tokenOrigin } : {};
+    await env.netRoute?.(source);
     const r = await (env.fetchModel ?? fetchRemote)(src, env.cacheDir, opts);
     return { repo: openRepo(r.dir), ...(src.ref !== undefined ? { ref: src.ref } : {}), ...(r.offline ? { offline: `${r.offline.reason}: ${r.offline.message}` } : {}) };
   }
@@ -528,6 +531,7 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
       // 0.2.0 A1: with a schema registry, Avro first (Confluent wire format), then JSON
       const s = createSession({ connector, decoders: req.registryUrl ? [createAvroDecoder({ registry: req.registryUrl }), jsonDecoder] : [jsonDecoder], separator });
       const opts: ConnectOptions = { url: req.url };
+      await env.netRoute?.(req.url);
       const password = req.password ?? secrets.password;
       const demoFallback = isDemo(req.url) && req.kind === 'nats' && req.credsFile === undefined;
       const accessKey = req.accessKey ?? (actDemo ? await activationKey() : demoFallback ? longestKey([secrets.accessKey, activatedKey, shippedDemoKey(env.defaultsFile)]) : secrets.accessKey);
@@ -610,6 +614,7 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
       let last = 'The key service cannot be reached right now — check the internet connection and try again.';
       for (const url of act.endpoints) {
         if (!issuerAllowed(url)) continue;
+        await env.netRoute?.(url);
         let res: Response;
         try { res = await f(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) }); } catch { continue; }
         const j = await res.json().catch(() => ({})) as { key?: unknown; until?: unknown; retryAfter?: unknown };
@@ -647,6 +652,7 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
     async update() {
       const off = stored().updateCheck === false;
       if (off || env.appVersion === undefined) return { off, available: undefined };
+      await env.netRoute?.(LATEST_API);
       return { off, available: await checkUpdate(env.appVersion, env.fetcher) };
     },
     async setUpdateCheck(on: boolean) { update((s) => { if (on === false) s.updateCheck = false; else delete s.updateCheck; }); },

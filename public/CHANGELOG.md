@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1 (2026-12-02)
+- **Works in company networks.** Up to 0.3.0 the app went out on its own way, past the company's proxy and its certificates: behind a
+  proxy or a firewall that inspects TLS, **Activate** ended with "The key service cannot be reached right now", the demo plant did not
+  connect and the update check found nothing. The app now goes out as the browser does — through the proxy Windows names for each
+  address (settings, PAC script, exceptions) and with the certificates of the Windows certificate store. Tested with a proxy that is the
+  only way out and that opens every TLS connection with its own root certificate: activation, update check and the demo plant go through
+  it; a broker Windows sends past the proxy is still reached directly. The addresses an IT department may need to allow are in the README
+  ("In a company network").
+- **Security: two libraries updated.** cross-spawn 7.0.6 → 7.1.2 (critical, GHSA-ghv9-86vm-4v8m: command injection on Windows when a
+  batch file is started) and ws 8.22.0 → 8.23.1 (high advisory for 8.0.0–8.22.2). Both were in 0.3.0; please update.
+
 ## 0.3.0 (2026-11-30)
 - **The Model Explorer shows the model in three layers.** Every class of the model, sorted the way people think about a plant: Use Cases (what it is for), Process context (how it connects) and Resource context (what exists). A click on a class lights it and everything it connects to in every layer; beside it the links are told in words. A switch shows the same classes the way the norm sorts them: ISA-95 by part, ISA-88, and the extensions the norm does not have.
 - **A question walked through the model.** Pick a question (8D for a production order, trace a material lot, a machine in a time window …): its classes light up as an orange path, and the panel tells the path step by step — where it starts, how each class is reached, which records and signals it reads.

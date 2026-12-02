@@ -18,9 +18,16 @@ machines, ERP orders, quality inspections, live machine data — each value expl
 the answers with and without the plant context. Sessions last 2 hours; the next one starts with one click. No sign-up, no
 password, no sales call. The e-mail field is optional.
 
-**[⬇ Download for Windows (zip, demo)](https://github.com/TobiasLante/uns-as-code-explorer/releases/download/v0.3.0/UNS-as-Code-Explorer-win-x64.zip)** · [all files](#download) · [step by step](#step-by-step)
+**[⬇ Download for Windows (zip, demo)](https://github.com/TobiasLante/uns-as-code-explorer/releases/download/v0.3.1/UNS-as-Code-Explorer-win-x64.zip)** · [all files](#download) · [step by step](#step-by-step)
 
-> **Version 0.3.0** (30 November 2026) — Windows 10/11. Free and open source (Apache-2.0). Feedback welcome in [Issues](../../issues).
+> **Version 0.3.1** (2 December 2026) — Windows 10/11. Free and open source (Apache-2.0). Feedback welcome in [Issues](../../issues).
+
+> [!IMPORTANT]
+> **Works in company networks — update to 0.3.1.** Up to 0.3.0 the Explorer did not get out of a company network that sends the
+> internet through a proxy or inspects TLS (Zscaler, Palo Alto, Netskope …): **Activate** ended with *"The key service cannot
+> be reached right now"* and the demo plant did not connect. Since 0.3.1 the Explorer goes out the way your browser does: through the
+> proxy set in Windows (including a PAC script and its exceptions) and with the certificates in the Windows certificate store.
+> Nothing to set up. Still blocked? See [In a company network](#in-a-company-network).
 
 ![Compare: the same question with and without the plant context](docs/images/07-compare-live.png)
 
@@ -40,6 +47,7 @@ password, no sales call. The e-mail field is optional.
   7. [Your own broker](#7-your-own-broker)
 - [What Compare shows, in detail](#what-compare-shows-in-detail)
 - [Questions people ask](#questions-people-ask)
+  - [In a company network](#in-a-company-network)
 - [Words used here](#words-used-here)
 - [Code signing policy](#code-signing-policy)
 - [Privacy](#privacy)
@@ -64,8 +72,8 @@ password, no sales call. The e-mail field is optional.
 
 | System | File |
 |---|---|
-| Windows 10/11, demo | [UNS-as-Code-Explorer-win-x64.zip](https://github.com/TobiasLante/uns-as-code-explorer/releases/download/v0.3.0/UNS-as-Code-Explorer-win-x64.zip) — with the 2-hour demo access to our simulated plant (e-mail optional); no installation, no admin rights |
-| Windows 10/11, setup | [UNS-as-Code-Explorer-win-x64-setup.exe](https://github.com/TobiasLante/uns-as-code-explorer/releases/download/v0.3.0/UNS-as-Code-Explorer-win-x64-setup.exe) — installs for your user (start menu, desktop); the same demo activation as the zip, and your own broker |
+| Windows 10/11, demo | [UNS-as-Code-Explorer-win-x64.zip](https://github.com/TobiasLante/uns-as-code-explorer/releases/download/v0.3.1/UNS-as-Code-Explorer-win-x64.zip) — with the 2-hour demo access to our simulated plant (e-mail optional); no installation, no admin rights |
+| Windows 10/11, setup | [UNS-as-Code-Explorer-win-x64-setup.exe](https://github.com/TobiasLante/uns-as-code-explorer/releases/download/v0.3.1/UNS-as-Code-Explorer-win-x64-setup.exe) — installs for your user (start menu, desktop); the same demo activation as the zip, and your own broker |
 | Linux | follows with the next version |
 
 Windows only. Checksums (`.sha256` next to each file) and older versions:
@@ -272,6 +280,21 @@ No. It is optional, used only for notices about the demo and new versions, and d
 
 **Which systems are supported?**
 Windows 10/11 (64-bit). Linux follows with the next version. Brokers: NATS (with JetStream), MQTT, Kafka (with Avro).
+
+### In a company network
+
+The Explorer uses the proxy and the certificates Windows has — the same way as Edge or Chrome on that computer. If your company
+only lets approved sites through, ask your IT to allow **HTTPS on port 443** (the demo plant uses a WebSocket on the same port) to:
+
+| Address | What for |
+|---|---|
+| `keys.uns-as-code.com` | **Activate** — the 2-hour key for the demo plant |
+| `nats-demo.uns-as-code.com` | the demo plant (WebSocket); also the second address for **Activate** |
+| `api.github.com` | the check for a new version (optional, can be switched off) |
+
+Your own broker in the plant network is reached directly when Windows sends that address past the proxy (the exceptions in the
+proxy settings). **Compare** runs your own Claude Code: it needs to reach Anthropic from this computer as well — set up as for any
+use of Claude Code behind a company proxy (Claude Code's documentation on corporate proxies).
 
 ---
 
