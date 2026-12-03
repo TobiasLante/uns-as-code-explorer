@@ -24,7 +24,7 @@ app.whenReady().then(async () => {
     if (req.hostname.endsWith('corp-test')) out({ case: 'verify', host: req.hostname, result: req.verificationResult });
     done(-3);
   });
-  useBrowserVerdict((h) => leaf.get(h));
+  useBrowserVerdict((h) => { const l = leaf.get(h); return l !== undefined ? { leaf: l } : undefined; });
   await ws('before', 'wss://broker.corp-test:8443/');
   const why = await fetch('https://broker.corp-test:8443/').then(() => 'ok', (e: { cause?: { code?: string } }) => e.cause?.code ?? 'error');
   out({ case: 'node-fetch-before', result: why });

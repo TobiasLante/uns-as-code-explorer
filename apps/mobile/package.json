@@ -1,6 +1,6 @@
 {
   "name": "@uns-explorer/mobile",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "description": "UNS-as-Code Explorer for Android tablets (Capacitor): the desktop page 1:1, the handlers run in the WebView.",
   "license": "Apache-2.0",
@@ -15,7 +15,7 @@
     "@capacitor/android": "7.6.10",
     "@capacitor/core": "7.6.10",
     "@isomorphic-git/lightning-fs": "4.6.2",
-    "@uns-explorer/desktop": "0.3.1",
+    "@uns-explorer/desktop": "0.3.2",
     "buffer": "6.0.3",
     "path-browserify": "1.0.1"
   },

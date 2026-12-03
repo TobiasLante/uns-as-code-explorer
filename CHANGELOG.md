@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.2 (2026-12-03)
+- **The demo plant connects again after the 2-hour session, without a restart.** In a company network that checks encrypted traffic
+  with its own certificates, 0.3.1 accepted the demo plant's connection only for the one certificate the browser had checked at the
+  first connection. When the session ended after 2 hours and the app connected again, the company's network could show a newer
+  certificate for the same address (these networks renew theirs), or the laptop was in another network by then — the connection was
+  refused, whatever one did, until the app was started again. The app now asks the browser again in that case and connects when the
+  browser accepts the certificate; a certificate the browser refuses stays refused.
+- **Through a proxy, too.** Where Windows names a proxy, 0.3.1's connection to the demo plant went through it without the browser's
+  verdict; it now goes through the proxy with it.
+
 ## 0.3.1 (2026-12-02)
 - **Works in company networks.** Up to 0.3.0 the app went out on its own way, past the company's proxy and its certificates: behind a
   proxy or a firewall that inspects TLS, **Activate** ended with "The key service cannot be reached right now", the demo plant did not
