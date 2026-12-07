@@ -15,6 +15,13 @@ export function filterRecipes(rows: readonly RecipeView[], f: RecipeFilter): Rec
 
 const classLabel = (r: RecipeView): string => r.equipmentClassName ?? r.equipmentClass ?? '';
 
+/** the search field's example: a machine and an article of the recipes shown — never a fixed plant fact (QA sanity rule hardcode, 04.12.2026) */
+function searchExample(rows: readonly RecipeView[]): string {
+  const r = rows.find((x) => x.machine !== undefined || x.article !== undefined);
+  const parts = [r?.machine, r?.article].filter((x): x is string => x !== undefined && x !== '');
+  return parts.length > 0 ? `e.g. ${parts.join(' or ')}` : 'machine or article';
+}
+
 /** the shell of the Process view: head, filter and the two panes; the list and the detail are filled by the functions below */
 export function processShellHtml(rows: readonly RecipeView[], f: RecipeFilter): string {
   const classes = [...new Map(rows.filter((r) => r.equipmentClass !== undefined).map((r) => [r.equipmentClass!, classLabel(r)])).entries()].sort((a, b) => (a[1] < b[1] ? -1 : 1));
@@ -23,7 +30,7 @@ export function processShellHtml(rows: readonly RecipeView[], f: RecipeFilter): 
   return `<div class="pv-head"><span class="pv-chip on">Recipes · ${rows.length}</span>${parked ? `<span class="pv-chip">parked · ${parked}</span>` : ''}`
     + `<span class="lvl pv-headhint">Set points of an article on a machine class, each band with where its tolerance comes from.</span></div>`
     + `<div class="pv-split pv-split-recipes"><div class="pv-pane pv-list">`
-    + `<div class="pv-filter"><label class="pv-grow">Article or machine<input type="text" id="pv-q" value="${esc(f.text)}" placeholder="e.g. sgm-004 or 14-1300" autocomplete="off"></label>`
+    + `<div class="pv-filter"><label class="pv-grow">Article or machine<input type="text" id="pv-q" value="${esc(f.text)}" placeholder="${esc(searchExample(rows))}" autocomplete="off"></label>`
     + `<label>Machine class<select id="pv-cls">${opts}</select></label>`
     + `<label class="pv-check"><input type="checkbox" id="pv-parked"${f.parked ? ' checked' : ''}> show parked</label></div>`
     + `<div class="pv-scroll" id="pv-recipes"></div></div>`

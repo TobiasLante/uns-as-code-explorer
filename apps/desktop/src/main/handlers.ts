@@ -26,12 +26,12 @@ import type { ClaudeAssetKind, ClaudeAssetResult, CompareQuestion, ConnectReques
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { compareQuestions, systemExports, writeExport } from './compare.ts';
+import { compareQuestions, recordRequest, systemExports, writeExport } from './compare.ts';
 import { createPeriodStore } from './period-store.ts';
 import { cfmBridgeFiles } from './cfm-bridge.ts';
 import { signalsExport } from './signals-export.ts';
 import { periodOf, recordFiles, signalRows, SIGNAL_HEAD } from './record-files.ts';
-import { caseWindowAsync, isErp, claimCheck, factCheck, historianSpan, userExportsAsync, userKeys } from './export-lane.ts';
+import { caseWindowAsync, isErp, claimCheck, factCheck, historianSpan, userExportsAsync, userKeysAsync, useCaseSystems, exportNotes, asOfPeriod, exportPool } from './export-lane.ts';
 import type { CompareInputs } from './compare-run.ts';
 import type { ExportFile } from './compare.ts';
 import { csv } from './compare.ts';
@@ -216,6 +216,28 @@ const TOKEN_IN_URL = 'the URL holds a login or token — put the token into the 
 const typedSecret = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined);
 
 /** every call the page and the MCP server make, over one session: connect, model, status, Compare, exports, activation */
+/** the preparation line's word on a work record that did not come. A hub that did not answer in time is said in a person's words, with
+ *  what happens next: the record is asked again once both answers are in (QA review 0.3.1: the line showed the connector's text "not
+ *  available on this broker (timeout) — it needs UNSaC with unsac.query.record" while UNS-as-Code was there, only busy)
+ *  @param why  why the record did not come, as the work record tool says it */
+export function recordStepDetail(why: string): string {
+  return /did not answer .* in time/.test(why) ? 'not built yet: UNS-as-Code did not answer in time — asked again once both answers are in' : `not built: ${why}`;
+}
+
+/** the preparation line's word on a work record that came: its entries (or a site record's views) and, when UNS-as-Code calls it
+ *  incomplete, what is missing and why (K1 night 3, 04.12.2026: "132 entries" while the walk had stopped after 60 s without the
+ *  confirmations and orders — no hint on the screen) */
+export function recordCountDetail(rec: Record<string, unknown>): string {
+  const ne = Array.isArray(rec['entries']) ? rec['entries'].length : 0;
+  const views = typeof rec['views'] === 'object' && rec['views'] !== null ? Object.keys(rec['views'] as object) : [];
+  const base = ne > 0 || views.length === 0 ? `${ne.toLocaleString('en')} entries` : `views: ${views.join(', ')}`;
+  if (rec['complete'] !== false) return base;
+  const notes = Array.isArray(rec['notes']) ? rec['notes'].map(String) : [];
+  const walk = notes.map((n) => /walk stopped after (\d+) ms\s*[—-]+\s*not complete:\s*(.+)$/.exec(n)).find((m) => m !== null);
+  if (walk) return `${base} — not complete: ${walk[2]!.trim()} missing (UNS-as-Code stopped after ${Math.round(Number(walk[1]) / 1000)} s)`;
+  return notes.length > 0 ? `${base} — not complete: ${notes.join('; ')}` : `${base} — not complete (UNS-as-Code marked the record incomplete)`;
+}
+
 export function createHandlers(env: HandlerEnv = {}): Handlers {
   let fillHook: ((tool: string) => void) | undefined;
   let session: Session | undefined;
@@ -1192,6 +1214,24 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
   // 0.2.23-rc1 (own six-question run 24.11.2026: the NCR question picked for the lot of sgm-05 ran for a lot of cnc-03): the questions are
   // made from the live data, and a new inspection lot replaced the question of its skill between the pick and Run both. A question once
   // shown stays the question of its skill until the model or the site changes — the person asks what they picked
+  // 0.2.21 the bridge to Claude for Manufacturing's compute engine: the plant lane's records named as the engine reads them, machines
+  // resolved by the model (as resolve_name does); the summed output from UNSaC's window query (0.2.22 V, where the data is) when the broker
+  // has it. Started without waiting; its outcome (files, or the error) is kept, so a bridge never waited for fails no run
+  type BridgeOutcome = { files: ExportFile[]; notes: string[] } | { failed: Error } | undefined;
+  function startBridge(s: Session): Promise<BridgeOutcome> {
+    const ctx = mcpContext();
+    if (ctx === undefined || model === undefined) return Promise.resolve(undefined);
+    const conn = s === session ? connected : undefined;
+    const hist = conn?.historyOf !== undefined ? async (subject: string) => ((await conn.historyOf!(subject)) ?? []).map((h) => ({ receivedAt: h.receivedAt, payload: h.payload })) : undefined;
+    const win = conn?.queryWindow !== undefined ? (req: Record<string, unknown>) => conn.queryWindow!(req) : undefined;
+    return cfmBridgeFiles(s, model.model, model.site, (name) => ctx.elementOf(name), hist, win).catch((e: unknown) => ({ failed: e as Error }));
+  }
+  /** the bridge's files once it is done; its error is thrown here, where the sessions' folders are made */
+  async function takeBridge(ready: Promise<BridgeOutcome>): Promise<{ files: ExportFile[]; notes: string[] } | undefined> {
+    const outcome = await ready;
+    if (outcome !== undefined && 'failed' in outcome) throw outcome.failed;
+    return outcome;
+  }
   async function stableQuestions(): Promise<CompareQuestion[]> {
     if (model === undefined) return [];
     const fresh = await compareQuestions(session ?? offlineSession(), model.model, model.site);
@@ -1294,7 +1334,16 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
       }
     }
     step('Collecting what each system holds');
-    const files = await systemExports(s, model.model, model.site, undefined, period.values());
+    // Both Compare lanes are built from ONE snapshot of the session's records, taken now. Read twice from the live session (this lane
+    // now, the export lane minutes later) a record that changed in between gave the two answers two different figures. Period records
+    // received after this moment are left out for the same reason.
+    const snapshotAt = Date.now();
+    const snapshot = s.records()?.all() ?? [];
+    const files = await systemExports(s, model.model, model.site, undefined, asOfPeriod(period.values(), snapshotAt), snapshot);
+    // the bridge to Claude for Manufacturing's compute engine waits on UNSaC's window query as the work record waits on its record query.
+    // One after the other, a busy hub cost 125 s each ("Prepared in 320 s", QA review 0.3.1); the bridge needs only the records loaded
+    // above, so it is asked now, beside the work record, and taken where the two sessions are prepared
+    const bridgeReady = startBridge(s);
     // 0.2.22 context layer (owner 20.11.: „99% nach ISA-95“): the question's ISA-95 Work Record from UNSaC — its sources' records (complete
     // for the anchor) replace those exports in BOTH lanes, its signals view is the signal file, the record itself goes to the model lane
     let recordPlant: ExportFile[] = [];
@@ -1319,14 +1368,15 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
     if (wrSpec !== undefined && ctxR?.workRecord !== undefined && wrId !== '') {
       const wrStep = step('UNS-as-Code builds the ISA-95 work record (right side)');
       recordStep = wrStep;
-      const wr = await ctxR.workRecord({ spec: wrSpec.spec, anchor: { type: wrSpec.anchorType, id: wrId } });
-      if (wr.result === undefined) { recordWhy = wr.unknown.map((u) => u.reason).join('; ') || 'no answer'; wrStep.detail = `not built: ${recordWhy}`; }
+      const wr = await ctxR.workRecord(recordRequest(wrSpec, wrId, qObj));
+      if (wr.result === undefined) {
+        recordWhy = wr.unknown.map((u) => u.reason).join('; ') || 'no answer';
+        wrStep.detail = recordStepDetail(recordWhy);
+      }
       // owner 24.11.2026 („das sieht nicht gut aus“): a site's record holds views (names, window sums, signals), no entries — "0 entries" read as
       // a failure; the detail names what the record holds
       if (wr.result !== undefined) {
-        const ne = Array.isArray(wr.result['entries']) ? (wr.result['entries'] as unknown[]).length : 0;
-        const views = typeof wr.result['views'] === 'object' && wr.result['views'] !== null ? Object.keys(wr.result['views'] as object) : [];
-        wrStep.detail = ne > 0 || views.length === 0 ? `${ne.toLocaleString('en')} entries` : `views: ${views.join(', ')}`;
+        wrStep.detail = recordCountDetail(wr.result);
       }
       if (wr.result !== undefined) {
         const rf = recordFiles(wr.result);
@@ -1342,23 +1392,30 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
         // Manufacturing does — the ERP by its connector, queried by the number in hand; the shop-floor systems as the period's file export.
         // The systems are the Use Case's (the same on both sides); no second search round by us, nothing from the work record
         const exStep = step('The exports a user pulls (left side): the ERP by the key, the shop-floor systems for the period');
-        // the session's records as they are (a record carries sourceId, id and data) — no copy of ~250 k objects per use
-        const poolNow = (): { sourceId: string; id: string; data: Record<string, unknown> }[] => s.records()?.all() ?? [];
-        const systems = [...new Set(((recordOf['entries'] as { object?: { sourceId?: string } }[] | undefined) ?? []).flatMap((e) => (e.object?.sourceId !== undefined ? [e.object.sourceId] : [])))];
-        const keys = userKeys(poolNow(), wrSpec.anchorType, wrId);
-        const caseWin = wrSpec.anchorType === 'Site' ? undefined : await caseWindowAsync(poolNow(), keys);
+        // The systems the export lane pulls are the Use Case's, from its specification; a walk cut short by a slow hub found no entries,
+        // and the export lane got no system at all. Systems the record found beyond the specification are kept.
+        const plantModel = model.model, plantSiteName = model.site;
+        const plantSite = plantModel.sites.find((x) => x.name === plantSiteName);
+        const specified = plantSite !== undefined ? useCaseSystems(plantSite, plantModel.profiles, wrSpec.spec) : [];
+        const recordEntries = (recordOf['entries'] as { object?: { sourceId?: string } }[] | undefined) ?? [];
+        const foundInRecord = recordEntries.flatMap((e) => (e.object?.sourceId !== undefined ? [e.object.sourceId] : []));
+        const systems = [...new Set([...specified, ...foundInRecord])];
+        const keys = await userKeysAsync(snapshot, wrSpec.anchorType, wrId);
+        const caseWin = wrSpec.anchorType === 'Site' ? undefined : await caseWindowAsync(snapshot, keys);
         if (caseWin !== undefined) for (const id of systems.filter((x) => !isErp(x))) { await readPeriod(id, caseWin.from); await breathe(); }
-        // the period's versions first: userExports keeps the first version of a record
+        // userExports keeps the first version of a record it meets: the record's records, then the period's, then the snapshot's (exportPool)
         // the period's records of the case's systems only (userExports keeps no other), read from disk in portions with the event loop let
         // through in between — parsing every record of a day in one go stalled the app for 14 s
+        // — counted per record passed, not per record kept: a period of 232 k records of systems this case does not export went through
+        // in one go and held the app 1.4 s (QA journey 0.3.1, morning report)
         const periodPool: { sourceId: string; id: string; data: Record<string, unknown> }[] = [];
-        let parsed = 0;
-        for (const r of period.values()) {
+        let passed = 0;
+        for (const r of asOfPeriod(period.values(), snapshotAt)) {
+          if (++passed % 2000 === 0) await breathe();
           if (!systems.includes(r.sourceId)) continue;
           periodPool.push({ sourceId: r.sourceId, id: r.id, data: JSON.parse(r.load()) as Record<string, unknown> });
-          if (++parsed % 2000 === 0) await breathe();
         }
-        const pool = (function* () { yield* periodPool; yield* poolNow(); })();
+        const pool = exportPool(recordEntries, periodPool, snapshot);
         const ux = await userExportsAsync(systems, keys, Date.now(), pool, caseWin);
         recipe = ux.recipe;
         plainFiles = [...ux.files];
@@ -1372,10 +1429,11 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
         }
         // the historian export: the machines the exported records name, under that raw name, over the span chosen by historianSpan (up to now for a machine anchor, otherwise at most 48 h)
         if (ux.window !== undefined && ux.machines.length > 0 && ctxR.machineSignals !== undefined) plainFiles.push(...await historianExport(ctxR, ux.window, ux.machines, wrSpec.anchorType));
-        // 0.2.23-rc1 (owner 24.11.2026 on the names question: the left answer wrote "the folder contains no files ending in -notes.txt"):
         // the prompt tells both sides to read the notes first — the left side gets its own: what a user knows of the exports they pulled,
-        // per system how it was pulled and how many rows came (a query with no rows says so); nothing from the model or the work record
-        plainFiles.push({ name: 'export-notes.txt', rows: recipe.length, text: recipe.map((r) => `${r.system}${/\.csv$/.test(r.system) ? '' : '.csv'}: ${r.search} — ${r.rows.toLocaleString('en')} row${r.rows === 1 ? '' : 's'}${r.rows === 0 ? ' (no file)' : ''}`).join('\n') + '\n' });
+        // per system how it was pulled and how many rows came (a query with no rows says so); nothing from the model or the work record.
+        // With no system pulled there is nothing to describe and no notes file is written (an empty one was read out as plant data).
+        const notes = exportNotes(recipe);
+        if (notes !== undefined) plainFiles.push({ name: 'export-notes.txt', rows: recipe.length, text: notes });
       }
       await breathe();
     }
@@ -1384,14 +1442,18 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
     if (!recordDone && qObj?.anchor?.tool === 'orderContext' && ctx0?.machineSignals !== undefined && ctx0.orderContext !== undefined) {
       // 0.3.0 (QA journey on rc1): order_context follows the order over the index's lists — made ahead in steps, not on its first ask
       await warmFollow(s);
-      const oc = ctx0.orderContext(String(qObj.anchor.args['order'])).result;
+      const ocOrder = String(qObj.anchor.args['order']);
+      // K1 night 2: the order's follow with the event loop let through — in one go it held the main process over a second
+      const oc = (ctx0.orderContextAsync !== undefined ? await ctx0.orderContextAsync(ocOrder) : ctx0.orderContext(ocOrder)).result;
       if (oc !== undefined) {
         // 0.3.0 (QA journey on rc1: 3 s stalls while Compare prepared): the order's records looked up in one pass over the records with
         // the event loop let through — before, a scan of every record (~225 k) for each of the order's ids
         const want = new Set((oc as { responses?: { ids?: string[] }[] }).responses?.flatMap((x) => x.ids ?? []) ?? []);
         const byId = new Map<string, ReturnType<NonNullable<ReturnType<Session['records']>>['all']>[number]>();
         let n = 0;
-        for (const r of s.records()?.all() ?? []) { if (want.has(r.id) && !byId.has(r.id)) byId.set(r.id, r); if (++n % 5000 === 0) await breathe(); }
+        // let the event loop through every few thousand records, so the window stays responsive while ~250 k records are scanned
+        const RECORDS_PER_BREATH = 5000;
+        for (const r of snapshot) { if (want.has(r.id) && !byId.has(r.id)) byId.set(r.id, r); if (++n % RECORDS_PER_BREATH === 0) await breathe(); }
         const sx = await signalsExport(oc as never, (id) => byId.get(id), (m, o) => ctx0.machineSignals!(m, o) as never);
         files.push(sx.file, { name: 'machine-signals-window-notes.txt', rows: sx.notes.length, text: sx.notes.join('\n') + '\n' });
         await breathe();
@@ -1413,13 +1475,8 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
     try {
       // 0.2.21 the bridge to Claude for Manufacturing's compute engine: the plant lane's records named as the engine reads them, machines
       // resolved by the model (as resolve_name does)
-      const ctx = mcpContext();
-      const conn = s === session ? connected : undefined;
-      const hist = conn?.historyOf !== undefined ? async (subject: string) => ((await conn.historyOf!(subject)) ?? []).map((h) => ({ receivedAt: h.receivedAt, payload: h.payload })) : undefined;
-      // 0.2.22 V: the summed output from UNSaC's window query (where the data is), when the broker has it
-      const win = conn?.queryWindow !== undefined ? (req: Record<string, unknown>) => conn.queryWindow!(req) : undefined;
       step('Preparing the two Claude sessions');
-      const bridge = ctx !== undefined ? await cfmBridgeFiles(s, model.model, model.site, (name) => ctx.elementOf(name), hist, win) : undefined;
+      const bridge = await takeBridge(bridgeReady);
       // context layer: the work record (with its notes) in the model lane, beside the bridge files
       if (bridge !== undefined) bridge.files.push(...recordPlant);
       lanes = await prepareLanes(join(env.claude.workDir, 'lanes'), files, join(claudeDirOf(env), 'unsac-context'), `http://127.0.0.1:${mcpHost?.port ?? mcpConfig().port}/mcp`, join(claudeDirOf(env), CFM), bridge, plainFiles);
@@ -1468,11 +1525,10 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
       void r.done.then(async (st) => {
         try {
           if (recordOf === undefined) {
-            const again = await cx.workRecord!({ spec: spec.spec, anchor: { type: spec.anchorType, id: wrId } });
+            const again = await cx.workRecord!(recordRequest(spec, wrId, qObj));
             if (again.result === undefined) { r.annotate({ checking: false, claimsNote: `No work record to check the answers against: UNS-as-Code could not build it (${again.unknown.map((u) => u.reason).join('; ') || recordWhy}).` }); return; }
             rec = again.result;
-            const ne = Array.isArray(rec['entries']) ? rec['entries'].length : 0;
-            if (recordStep !== undefined) recordStep.detail = `built after the answers: ${ne.toLocaleString('en')} entries`;
+            if (recordStep !== undefined) recordStep.detail = `built after the answers: ${recordCountDetail(rec)}`;
             r.annotate({ checking: false, ...(st.inputs !== undefined ? { inputs: { ...st.inputs, record: recordInput(spec.spec, wrId, rec) } } : {}) });
           }
           anchorEl = typeof (rec['anchor'] as { id?: unknown } | undefined)?.id === 'string' ? cx.elementOf(String((rec['anchor'] as { id: string }).id)) : undefined;

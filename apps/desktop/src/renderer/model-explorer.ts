@@ -190,6 +190,8 @@ export function joinedJsonHtml(r: JoinedRecord): string {
     + `<button type="button" class="follow-btn" data-follow="${esc(r.key)}">Follow this work order →</button>`;
 }
 
+// the page of one entity: its properties with the live value and topics, its data sources, the picked message (or joined record),
+// the joined records and the related objects of the contract. The picked topic and record only mark and fill; nothing is read here.
 export function entityHtml(e: EntityDetail, picked: string, message: string | undefined, related: RelatedObject[], joins?: Joins, pickedRec = ''): string {
   const crumbs = e.path.map((p) => `<a href="#" data-e="${esc(p)}">${esc(p)}</a>`).join(' › ');
   // a topic opens its last JSON in "Message"

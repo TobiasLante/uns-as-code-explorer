@@ -6,7 +6,7 @@ import { linksOf } from '@uns-explorer/relations';
 import type { Instance, JsonObject, Model, ModelFile, Site } from '@uns-explorer/model-git';
 import { alternativesOf, elementIdOf, instanceAt } from '@uns-explorer/model-git';
 import type { Session } from '@uns-explorer/session';
-import { codeListCounts, equipmentFields, followRecord, identityOf, joinFields, machineJoins, recordVersions } from '@uns-explorer/views';
+import { codeListCounts, drain, drainAsync, equipmentFields, followSteps, identityOf, joinFields, machineJoins, recordVersions } from '@uns-explorer/views';
 import type { FollowStep, IdentityName } from '@uns-explorer/views';
 type BusinessRecord = NonNullable<ReturnType<NonNullable<ReturnType<Session['records']>>['get']>>;
 import type { ActiveLimits, GapsPort, MachineSignals, ModelGaps, PlanCheck, Answer, Band, Claim, EdgeCheck, Element, ElementSource, FillPort, WindowPort, WindowResult, SignalsPort, WindowSignal, RecordPort, FollowStepOut, HistoryPort, JoinedRecords, ModelRef, ModelSources, OrderContext, OrderStep, RecordHistory, RecordRef, RecordVersion, ResolvedName, Unknown, UnsContext } from './types.ts';
@@ -34,6 +34,15 @@ export const FILL_BUDGET_MS = 25000;
 export const RECORD_KEEP_MS = 10 * 60 * 1000;
 /** the pauses before a work record query that failed on the hub's moment is asked again (QA review rc2) */
 export const RECORD_RETRY_MS = [2000, 5000];
+/** why a query of UNSaC gave nothing, in words a person reads: a query UNSaC did not answer in time (the connector's timedOut) is a busy
+ *  hub, not a missing UNSaC (QA review 0.3.1: "not available on this broker (timeout)" stood in the preparation line while UNSaC was there)
+ *  @param reply  the connector's reply ({ unavailable, timedOut? })
+ *  @param what   the query, e.g. "the work record query"
+ *  @param needs  what a broker needs to answer it, e.g. "UNSaC with unsac.query.record" */
+export function unansweredWhy(reply: { unavailable?: unknown; timedOut?: unknown }, what: string, needs: string): string {
+  if (reply.timedOut === true) return `UNS-as-Code did not answer ${what} in time (${String(reply.unavailable)}) — the hub was busy`;
+  return `${what} is not available on this broker (${String(reply.unavailable)}) — it needs ${needs}`;
+}
 /** a work record answer that failed on the hub's moment, not on the request: UNSaC's walk timed out on the hub, or a gate was busy */
 export const transientRecordError = (y: Record<string, unknown>): boolean => {
   const why = String(y['why'] ?? '');
@@ -56,6 +65,38 @@ export function withLoading<T>(a: Answer<T>, more: Unknown[]): Answer<T> {
 
 /** 0.2.21 F10: the commits of a model file up to the loaded version, newest first, each with the file's text there (ModelRepo.history) */
 export type ModelHistoryPort = (path: string, max: number) => Promise<{ commit: string; date: string; text: string }[]>;
+
+/** an order's context and the records it holds per class (countCheck counts them against UNSaC's window query) */
+type OrderContextHeld = { answer: Answer<OrderContext>; held?: Map<string, BusinessRecord[]> };
+/** the session's record index, as the tools read it */
+type RecordIndex = NonNullable<ReturnType<Session['records']>>;
+/** the order all() gives: by source, then id. A tool reading only some sources keeps that order, so its answer lists records exactly as it
+ *  did when it read every record — the same answer, the same first ids when a list is cut */
+function byIndexOrder(a: BusinessRecord, b: BusinessRecord): number {
+  if (a.sourceId !== b.sourceId) return a.sourceId < b.sourceId ? -1 : 1;
+  if (a.id !== b.id) return a.id < b.id ? -1 : 1;
+  return 0;
+}
+/** how many records a long pass reads before it lets the event loop through, so the app's window stays responsive */
+const RECORDS_PER_BREATH = 5000;
+/** the records of the sources `take` accepts (by source id and contract label), in the index's order. A tool that needs a few classes reads
+ *  only their sources instead of copying and filtering every record of the session, which held the app's main process for about a second on a
+ *  hub with ~250 k records. An index without ofSources (a stand-in in a test) is read whole and filtered the same way. */
+function recordsOf(idx: RecordIndex, take: (sourceId: string, label: string | undefined) => boolean): BusinessRecord[] {
+  if (idx.ofSources === undefined) return idx.all().filter((r) => take(r.sourceId, r.label));
+  return [...idx.ofSources(take)].sort(byIndexOrder);
+}
+/** the same as recordsOf, keeping only the records `keep` accepts, with the event loop let through every RECORDS_PER_BREATH records */
+async function recordsOfStepped(idx: RecordIndex, take: (sourceId: string, label: string | undefined) => boolean, keep: (r: BusinessRecord) => boolean): Promise<BusinessRecord[]> {
+  if (idx.ofSources === undefined) return idx.all().filter((r) => take(r.sourceId, r.label) && keep(r));
+  const kept: BusinessRecord[] = [];
+  let read = 0;
+  for (const r of idx.ofSources(take)) {
+    if (keep(r)) kept.push(r);
+    if (++read % RECORDS_PER_BREATH === 0) await new Promise<void>((ok) => setImmediate(ok));
+  }
+  return kept.sort(byIndexOrder);
+}
 
 /** builds the context the MCP tools answer from: it reads the session's current model and site, and uses the optional ports (history, loading,
  *  fill, window, signals, record …) for live data, so a tool works the same on a replay without a broker as on a live run */
@@ -271,7 +312,9 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
 
   const follow = (sourceId: string, id: string, depth = 1): Answer<FollowStepOut[]> => followWith(sourceId, id, depth);
   // given: the steps of this follow, already walked by the caller (order_context walks the same follow — walked once, not twice)
-  const followWith = (sourceId: string, id: string, depth: number, given?: FollowStep[]): Answer<FollowStepOut[]> => {
+  const followWith = (sourceId: string, id: string, depth: number, given?: FollowStep[]): Answer<FollowStepOut[]> => drain(followWithSteps(sourceId, id, depth, given));
+  // the follow as steps (it yields while it walks): followWith runs it in one go, followAsync with the event loop let through
+  function* followWithSteps(sourceId: string, id: string, depth: number, given?: FollowStep[]): Generator<void, Answer<FollowStepOut[]>> {
     const c = cur();
     if (!c) return noModel();
     // 0.2.19 F7 (18.11.2026): no sourceId — the record is found by its key among the site's records; one hit is followed, several are an
@@ -283,9 +326,9 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
       const one = hits[0];
       if (one === undefined) return answer<FollowStepOut[]>(undefined, [], [{ question: `which record has the key ${id}`, reason: `no record with that key on the broker in site ${c.siteName} (not loaded, or none)` }]);
       if (hits.length > 1) return answer<FollowStepOut[]>(undefined, [], [{ question: `which record has the key ${id}`, reason: `${hits.length} records have that key: ${hits.map((r) => `${r.sourceId}/${r.id}`).join(', ')} — name the sourceId` }]);
-      return follow(one.sourceId, one.id, depth);
+      return yield* followWithSteps(one.sourceId, one.id, depth);
     }
-    const steps = given ?? followRecord(session, sourceId, id, Math.max(0, Math.min(depth, 5)));
+    const steps = given ?? (yield* followSteps(session, sourceId, id, Math.max(0, Math.min(depth, 5))));
     if (!steps) return answer<FollowStepOut[]>(undefined, [], [{ question: `the record ${sourceId}/${id}`, reason: 'not on the broker (not loaded) or the source is not in the model' }]);
     const k = contract(c.model);
     const byKey = new Map<string, FollowStep>(steps.map((s) => [s.key, s]));
@@ -327,7 +370,8 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
     // a link's targets as a set, made once per link (a link of an order reaches thousands of lots; each lot looked its link up in the list)
     const targetSets = new WeakMap<object, Set<string>>();
     const targetsOf = (l: { targets: string[] }) => { let t = targetSets.get(l); if (t === undefined) { t = new Set(l.targets); targetSets.set(l, t); } return t; };
-    const out = steps.map((s): FollowStepOut => {
+    // one output per step, the event loop let through between them (an order's follow has thousands of steps — K1 night 2)
+    const outOne = (s: FollowStep): FollowStepOut => {
       const el = elementOf(s.sourceId, s.id);
       const o: FollowStepOut = { sourceId: s.sourceId, id: s.id, profileId: profileOf(s.sourceId), ...(el ? { element: el } : {}), data: s.data };
       if (!s.via) return o;
@@ -356,9 +400,11 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
         if (!claims.has(relation + file)) claims.set(relation + file, withStage({ statement: `${s.via.from} → ${s.key}: ${relation} (${s.via.basis}, field ${s.via.field})`, file, relation, basis: s.via.basis }, s.via.relation));
       }
       return o;
-    });
+    };
+    const out: FollowStepOut[] = [];
+    for (const s of steps) { out.push(outOne(s)); yield; }
     return answer(out, [...claims.values()], unknown);
-  };
+  }
 
   // 0.2.22: the recipe refs the machine's class (and its parents in the contract) checks by a rule — valueFrom recipe:<ref>
   // F26: a band's unit, signal and setpoint from the recipe parameter whose valueFrom names it
@@ -567,14 +613,17 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
   // does a record name the value in one of its fields (no array of its values made per record — this runs over many records)
   const names = (data: Record<string, unknown>, v: unknown): boolean => { for (const k in data) if (data[k] === v) return true; return false; };
   const orderContext = (order: string): Answer<OrderContext> => orderContextWith(order).answer;
-  const orderContextWith = (order: string): { answer: Answer<OrderContext>; held?: Map<string, BusinessRecord[]> } => {
+  const orderContextWith = (order: string): OrderContextHeld => drain(orderContextSteps(order));
+  // the order's context as steps: the follow of the order is a walk over thousands of records (K1 night 2: over a second in one go on
+  // the live demo) — the app's main process runs it with the event loop let through (orderContextAsync, countCheck)
+  function* orderContextSteps(order: string): Generator<void, OrderContextHeld> {
     const c = cur();
     if (!c) return { answer: noModel() };
     const idx = session.records();
     const start = orderRecord(idx, order);
     if (!idx || !start) return { answer: answer<OrderContext>(undefined, [], [{ question: `the order ${order}`, reason: `no record of the order on the broker (no ProductionOrder with that key in site ${c.siteName})` }]) };
-    const walked = followRecord(session, start.sourceId, start.id, 2);
-    const f = followWith(start.sourceId, start.id, 2, walked);
+    const walked = yield* followSteps(session, start.sourceId, start.id, 2);
+    const f = yield* followWithSteps(start.sourceId, start.id, 2, walked);
     const steps = walked ?? [];
     const outOf = new Map((f.result ?? []).map((s) => [`${s.sourceId}/${s.id}`, s]));
     const claims = new Map<string, Claim>(f.claims.map((x) => [x.relation + x.file + x.statement, x]));
@@ -698,7 +747,7 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
       claims.set('il-reference', { statement: `${byRef.length} InspectionLot records name the order in ${l0?.field ?? '?'} — matched by value (${l0?.field ?? '?'} → ${target}, a declared reference), no graph path`, file: prof?.path ?? '', relation: '', basis: 'reference' });
     }
     if (related === 0 && byRef.length === 0) {
-      const ils = idx.all().filter((r) => r.label === 'InspectionLot');
+      const ils = recordsOf(idx, (_, label) => label === 'InspectionLot');
       const fieldCount = new Map<string, number>();
       for (const r of ils) for (const [fk, v] of Object.entries(r.data)) if (v === order) fieldCount.set(fk, (fieldCount.get(fk) ?? 0) + 1);
       const field = [...fieldCount].sort((a, b) => b[1] - a[1])[0]?.[0];
@@ -712,7 +761,7 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
       }
     }
     return { answer: answer<OrderContext>({ order: { sourceId: start.sourceId, id: start.id }, actual: actual.map(asStep), plan: plan.map(asStep), materialLots: { count: lots, byJobOrder, ...keys(lotIds) }, inspectionLots, ...(containment.length > 0 ? { containment } : {}), ...(responses.length > 0 ? { responses } : {}), ...(relatedLots !== undefined ? { relatedLots } : {}) }, [...claims.values()], unknown), held };
-  };
+  }
 
   // F4 (0.7.2-j, live demo 18.11.2026: the first joined_records right after the start came back empty): while the broker is still scanned,
   // every answer that needs records says so — the result stays what is there so far; an empty one is no "nothing there"
@@ -813,7 +862,8 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
       const mField = fieldOf(eqEdges.find((e) => [e['targetIdProp']].flat().includes(mKey))?.['fkColumn']);
       const cField = fieldOf(eqEdges.find((e) => [e['targetIdProp']].flat().includes(cKey))?.['fkColumn']);
       if (mField === undefined) continue;
-      for (const rec of idx?.all().filter((r) => r.sourceId === src.sourceId && Object.values(r.data).some(names)) ?? []) {
+      const ofSrc = idx === undefined ? [] : recordsOf(idx, (sourceId) => sourceId === src.sourceId);
+      for (const rec of ofSrc.filter((r) => Object.values(r.data).some(names))) {
         const mv = str(rec.data[mField]);
         const res = mv !== undefined ? resolve(mv) : undefined;
         const inst = res !== undefined && !('why' in res) ? res.inst : undefined;
@@ -840,7 +890,7 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
     type R = { element?: string; resolvedFrom?: string; zone?: string; signals?: WindowSignal[]; complete?: boolean; scanned?: number; next?: string | null; notes?: string[]; unavailable?: string; error?: string; why?: string };
     const ask = async (r: Record<string, unknown>): Promise<R> => { const y = await opts.signals!(r).catch((e: unknown) => ({ unavailable: (e as Error).message })); return (isObj(y) ? y : {}) as R; };
     const first = await ask({ element: x, from: new Date(o.from).toISOString(), to: new Date(o.to).toISOString(), ...(o.bucketMin !== undefined ? { bucketMin: o.bucketMin } : {}) });
-    if (typeof first.unavailable === 'string') return no(`the signals over a window are not available on this broker (${first.unavailable}) — they need UNSaC with unsac.query.signals; no signal is invented`);
+    if (typeof first.unavailable === 'string') return no(`${unansweredWhy(first, 'the signals query', 'UNSaC with unsac.query.signals')}; no signal is invented`);
     if (!Array.isArray(first.signals)) return no(`UNSaC refused the signals query: ${first.why ?? first.error ?? 'no answer'}`);
     const signals = [...first.signals];
     let scanned = first.scanned ?? 0;
@@ -869,7 +919,8 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
         }).sort((p1, p2) => (p1.attribute < p2.attribute ? -1 : p1.attribute > p2.attribute ? 1 : 0));
         return answer<MachineSignals>({ elementId: w.result!.elementId, signals }, w.claims, w.unknown);
       }
-      if (!w.unknown.some((u) => /not available on this broker/.test(u.reason))) return w;
+      // without UNSaC's answer (none on this broker, or none in time) the value at `at` is read from the topics' histories instead
+      if (!w.unknown.some((u) => /not available on this broker|did not answer .* in time/.test(u.reason))) return w;
     }
     const c = cur();
     if (!c) return noModel();
@@ -911,7 +962,7 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
   // F27 (own 8D run 3: 395 of 1,133 confirmations through the index, nothing said): the order's records per class, counted by UNSaC's
   // window query against those held; the field is the one the held records name the order in (their link to it)
   const countCheck = async (order: string): Promise<Unknown[]> => {
-    const { answer: oc, held: heldBy } = orderContextWith(order);
+    const { answer: oc, held: heldBy } = await drainAsync(orderContextSteps(order));
     if (oc.result === undefined) return [];
     if (opts.window === undefined) return [{ question: `whether all records of ${order} were read`, reason: 'unchecked: UNSaC\'s window query is not available here — the counts are those the index gave' }];
     const orderRec = orderRecord(session.records(), order);
@@ -961,7 +1012,7 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
       // busy filling its index) and the comparison went without its record, while the same call a minute later took 3.5 s — a failure of
       // the hub's moment (a TIMEOUT inside the walk, busy) is asked again after a pause; a refusal (unknown spec, bad anchor) is not
       for (const pause of RECORD_RETRY_MS) { if (!transientRecordError(first)) break; await new Promise((ok) => setTimeout(ok, pause)); first = await ask({ ...req }); }
-      if (typeof first['unavailable'] === 'string') return { why: `the work record query is not available on this broker (${first['unavailable']}) — it needs UNSaC with unsac.query.record` };
+      if (typeof first['unavailable'] === 'string') return { why: unansweredWhy(first, 'the work record query', 'UNSaC with unsac.query.record') };
       if (first['error'] !== undefined) return { why: `UNSaC refused the work record query: ${String(first['why'] ?? first['error'])}` };
       const entries = [...((first[key] as unknown[]) ?? [])];
       for (let next = first['next'], n = 0; typeof next === 'string' && n < 1000; n++) {
@@ -1001,8 +1052,8 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
     const r = await opts.window(ask).catch((e: unknown) => ({ unavailable: (e as Error).message }));
     if (!isObj(r)) return na('no answer');
     // a timeout is no missing service: UNSaC did not answer in time (a window too large for its cap) — said as such
-    if (typeof r['unavailable'] === 'string' && /timeout/i.test(r['unavailable'])) return answer<WindowResult>(undefined, [], [{ ...q, reason: `UNSaC's window query did not answer in time (${r['unavailable']}) — ask a smaller window or fewer groups; no figure without it, never summed from raw records here` }]);
-    if (typeof r['unavailable'] === 'string') return na(r['unavailable']);
+    if (r['timedOut'] === true || (typeof r['unavailable'] === 'string' && /timeout/i.test(r['unavailable']))) return answer<WindowResult>(undefined, [], [{ ...q, reason: `UNSaC's window query did not answer in time (${r['unavailable']}) — ask a smaller window or fewer groups; no figure without it, never summed from raw records here` }]);
+    if (typeof r['unavailable'] === 'string') return answer<WindowResult>(undefined, [], [{ ...q, reason: `${unansweredWhy(r, 'the window query', 'UNSaC 0.7.7 (unsac.query.window)')}; no figure without it, never summed from raw records here` }]);
     if (r['error'] !== undefined) return answer<WindowResult>(undefined, [], [{ ...q, reason: `UNSaC refused the query: ${String(r['why'] ?? r['error'])}` }]);
     const w = r as unknown as WindowResult;
     const pg = w.page !== undefined && w.groupsTotal !== undefined ? ` (page: groups ${w.page.offset + 1}–${w.page.offset + w.page.count} of ${w.groupsTotal}${w.next ? `; next page: window_query with cursor ${w.next}` : ''})` : '';
@@ -1111,7 +1162,9 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
           const rts = k.json?.['refTargets'];
           if (isObj(rts)) for (const spec of Object.values(rts)) if (isObj(spec) && Array.isArray(spec['targets'])) for (const t of spec['targets']) { const n = typeof t === 'string' ? t : isObj(t) ? str(t['node']) : undefined; if (n !== undefined) referenced.add(n); }
           const order = args['order'];
-          const cand = (session.records()?.all() ?? []).filter((r) => r.label !== undefined && r.label !== 'ProductionOrder' && referenced.has(r.label) && names(r.data, order));
+          // the order's own class is the first level, read above; the rest are the classes other records reference
+          const idx = session.records();
+          const cand = idx === undefined ? [] : await recordsOfStepped(idx, (_, label) => label !== undefined && label !== 'ProductionOrder' && referenced.has(label), (r) => names(r.data, order));
           // the smaller classes first (a confirmation before hundreds of lots), at most 2 000 index reads
           const size = new Map<string, number>();
           for (const r of cand) size.set(r.label!, (size.get(r.label!) ?? 0) + 1);
@@ -1161,8 +1214,10 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
     resolveName, elementOf, getElement, activeLimits, limitsAt, checkEdge, fill, warm, modelSources, planCheck, machineSignals, modelGaps, windowQuery, countCheck, workRecord,
     joinedRecords: (...a: Parameters<typeof joinedRecords>) => loadingNote(joinedRecords(...a)),
     follow: (...a: Parameters<typeof follow>) => loadingNote(follow(...a)),
+    followAsync: async (sourceId: string, id: string, depth = 1) => loadingNote(await drainAsync(followWithSteps(sourceId, id, depth))),
     recordHistory: async (...a: Parameters<typeof recordHistory>) => loadingNote(await recordHistory(...a)),
     orderContext: (...a: Parameters<typeof orderContext>) => loadingNote(orderContext(...a)),
+    orderContextAsync: async (order: string) => loadingNote((await drainAsync(orderContextSteps(order))).answer),
   };
 }
 

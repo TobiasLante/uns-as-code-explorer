@@ -3,6 +3,7 @@
 // machine signals under the machine's raw name; 2) a deterministic check of the answers' IDs against the Work Record; 3) the lanes are
 // "Claude for Manufacturing (Export)" and "Claude for Manufacturing + UNSaC").
 // The left lane: per system the records in which the key appears (as a user searches the order number in each system) — never a model join.
+import { drain, drainAsync } from '@uns-explorer/views';
 import { csvCell } from './compare.ts';
 import type { ExportFile } from './compare.ts';
 
@@ -24,12 +25,22 @@ const machineField = (k: string): boolean => MACHINE_FIELD.test(k) && !NOT_A_MAC
 const PLANNED = /plan|due|deliver|promis|schedul|target|expir|valid|effective_?(start|end|from|to|date)/i;
 const scalar = (v: unknown): v is string | number => typeof v === 'string' || typeof v === 'number';
 
-/** the keys a user searches with: the anchor's key; for a machine also the names its own records give it (the user knows them) */
+/** the keys a user searches with: the anchor's key; for a machine also the names its own records give it (the user knows them). One pass
+ *  over the pool in a single run — it holds the thread for the whole pool, which is why the app's main process reads userKeysAsync */
 export function userKeys(pool: SysRecord[], anchorType: string, anchorId: string): string[] {
+  return drain(userKeySteps(pool, anchorType, anchorId));
+}
+/** the same keys, with the event loop let through between slices of work: a machine's keys are searched over every record the session
+ *  holds, which held the app's main process for over a second in one pass */
+export const userKeysAsync = (pool: SysRecord[], anchorType: string, anchorId: string): Promise<string[]> => drainAsync(userKeySteps(pool, anchorType, anchorId));
+function* userKeySteps(pool: SysRecord[], anchorType: string, anchorId: string): Generator<void, string[]> {
   const keys = new Set([anchorId]);
   // the spellings the systems themselves use (sgm-04, sgm-004) — read in the systems' rows, never in the work record (owner 24.11.)
   if (anchorType === 'Machine') {
-    for (const r of pool) for (const [k, v] of Object.entries(r.data)) if (machineField(k) && typeof v === 'string' && v.trim() !== '' && sameMachine(v, anchorId)) keys.add(v);
+    for (const r of pool) {
+      for (const [k, v] of Object.entries(r.data)) if (machineField(k) && typeof v === 'string' && v.trim() !== '' && sameMachine(v, anchorId)) keys.add(v);
+      yield;
+    }
   }
   return [...keys];
 }
@@ -66,20 +77,37 @@ export function caseWindow(pool: SysRecord[], keys: string[], now = Date.now()):
 /** 0.3.0 (QA compare runs 27.11.2026, profiled: caseWindow and userExports searched ~250 k records in one go — seconds of a frozen app):
  *  the same, with the event loop let through every 2,000 records */
 export const caseWindowAsync = (pool: SysRecord[], keys: string[], now = Date.now()) => drainAsync(caseWindowSteps(pool, keys, now));
-const STEP_ROWS = 2000;
-function drain<T>(g: Generator<void, T>): T { for (let r = g.next(); ; r = g.next()) if (r.done === true) return r.value; }
-async function drainAsync<T>(g: Generator<void, T>): Promise<T> { for (let r = g.next(); ; r = g.next()) { if (r.done === true) return r.value; await new Promise<void>((ok) => setImmediate(ok)); } }
+// the steps below yield after each record; drainAsync lets the event loop through once a slice of work (15 ms) is done — a step's size is
+// time, not rows (K1 night 2: 2,000 records of an 8D order with 800 keys between two breaths held the app 438 ms on the build host)
 function* caseWindowSteps(pool: SysRecord[], keys: string[], now: number): Generator<void, { from: number; to: number } | undefined> {
   const hit = keyHit(keys);
-  const ts: number[] = [];
   let n = 0;
-  for (const r of pool) { if (hit(r)) ts.push(...actualTimes(r, now)); if (++n % STEP_ROWS === 0) yield; }
-  if (ts.length === 0) return undefined;
-  return { from: Math.min(...ts) - 24 * 3600e3, to: Math.min(now, Math.max(...ts) + 24 * 3600e3) };
+  let lo = Infinity, hi = -Infinity;
+  for (const r of pool) { if (hit(r)) for (const x of actualTimes(r, now)) { if (x < lo) lo = x; if (x > hi) hi = x; n++; } yield; }
+  if (n === 0) return undefined;
+  return { from: lo - 24 * 3600e3, to: Math.min(now, hi + 24 * 3600e3) };
 }
 /** the user's exports: per system of the Use Case — the ERP queried by the key of the question, every other system exported for the case's
  *  period (`window`); searched in what the systems hold (`pool`: the Explorer's records of the broker). `systems`: the systems the Use Case
  *  reads (the same on both sides) */
+/** the records the export side pulls from, the newest version of a record first (userExports keeps the first one it meets): the work
+ *  record's records, then the period's, then the snapshot's. The record comes from UNS-as-Code after the snapshot; a running order gets new
+ *  confirmations in between, and a person exporting from the system then gets them too (QA review 0.3.1: record 1,446 confirmations, the
+ *  export side's file 1,426, both answers missed the core fact). Only data rows — the keys stay the systems' own (owner 24.11.)
+ *  @param recordEntries  the work record's entries ({ object: { sourceId, id }, data }); entries without a system record are skipped
+ *  @param period         the period's records read for this run
+ *  @param snapshot       the session's records at the run's snapshot */
+export function* exportPool(recordEntries: readonly unknown[], period: Iterable<SysRecord>, snapshot: Iterable<SysRecord>): Generator<SysRecord> {
+  for (const e of recordEntries) {
+    const entry = typeof e === 'object' && e !== null ? (e as { object?: { sourceId?: unknown; id?: unknown }; data?: unknown }) : {};
+    const { sourceId, id } = entry.object ?? {};
+    const data = entry.data;
+    if (typeof sourceId === 'string' && typeof id === 'string' && typeof data === 'object' && data !== null && !Array.isArray(data)) yield { sourceId, id, data: data as Record<string, unknown> };
+  }
+  yield* period;
+  yield* snapshot;
+}
+
 export function userExports(systems: string[], keys: string[], now = Date.now(), pool: Iterable<SysRecord> = [], window?: { from: number; to: number }): UserExports {
   return drain(userExportSteps(systems, keys, now, pool, window));
 }
@@ -90,18 +118,22 @@ function* userExportSteps(systems: string[], keys: string[], now: number, pool: 
   const inWindow = (r: SysRecord) => window !== undefined && actualTimes(r, now).some((x) => x >= window.from && x <= window.to);
   const bySource = new Map<string, SysRecord[]>();
   const seen = new Set<string>();
-  let n = 0;
+  // a record is searched for the keys once — its machines and times below read this answer, not the search again
+  const named = new Set<SysRecord>();
   for (const r of pool) {
-    if (++n % STEP_ROWS === 0) yield;
+    yield;
     if (!systems.includes(r.sourceId)) continue;
     const k = `${r.sourceId}\u0000${r.id}`;
     if (seen.has(k)) continue;
-    if (!(hit(r) || (!isErp(r.sourceId) && inWindow(r)))) continue;
+    const h = hit(r);
+    if (!(h || (!isErp(r.sourceId) && inWindow(r)))) continue;
+    if (h) named.add(r);
     seen.add(k);
     const l = bySource.get(r.sourceId) ?? []; l.push(r); bySource.set(r.sourceId, l);
   }
   const files: ExportFile[] = [], recipe: RecipeLine[] = [];
-  const machines = new Set<string>(), times: number[] = [];
+  const machines = new Set<string>();
+  let lo = Infinity, hi = -Infinity;
   const q = (ks: string[]) => ks.map((k) => `"${k}"`).join(' or ');
   const day = (x: number) => new Date(x).toISOString().slice(0, 16) + 'Z';
   for (const src of [...systems].sort()) {
@@ -109,18 +141,23 @@ function* userExportSteps(systems: string[], keys: string[], now: number, pool: 
     const how = isErp(src) || window === undefined ? `the ERP queried by ${q(keys)}` : `the system's export of ${day(window.from)} … ${day(window.to)}`;
     recipe.push({ system: src, search: how, rows: mine.length, inRecord: 0 });
     if (mine.length === 0) continue;
-    const head = [...new Set(mine.flatMap((r) => Object.keys(r.data)))].sort();
+    const cols = new Set<string>();
+    for (const r of mine) { for (const c of Object.keys(r.data)) cols.add(c); yield; }
+    const head = [...cols].sort();
     // the file's lines in steps (run 4, profiled: one system's export as one piece of text held the app ~0.5 s)
     const lines = [head.map(csvCell).join(',')];
-    for (const r of mine) { lines.push(head.map((h) => csvCell(r.data[h] ?? '')).join(',')); if (lines.length % STEP_ROWS === 0) yield; }
+    for (const r of mine) { lines.push(head.map((h) => csvCell(r.data[h] ?? '')).join(',')); yield; }
     files.push({ name: `${src}.csv`, rows: mine.length, text: lines.join('\r\n') + '\r\n' });
     yield;
     for (const r of mine) {
-      for (const [k, v] of Object.entries(r.data)) if (machineField(k) && typeof v === 'string' && v.trim() !== '' && hit(r)) machines.add(v);
-      if (hit(r)) times.push(...actualTimes(r, now));
+      if (named.has(r)) {
+        for (const [k, v] of Object.entries(r.data)) if (machineField(k) && typeof v === 'string' && v.trim() !== '') machines.add(v);
+        for (const x of actualTimes(r, now)) { if (x < lo) lo = x; if (x > hi) hi = x; }
+      }
+      yield;
     }
   }
-  return { files, recipe, machines: [...machines].sort(), ...(times.length > 0 ? { window: { from: Math.min(...times), to: Math.max(...times) } } : {}) };
+  return { files, recipe, machines: [...machines].sort(), ...(lo <= hi ? { window: { from: lo, to: hi } } : {}) };
 }
 
 /** the result of the claim check for one answer */
@@ -188,6 +225,32 @@ const numberForms = (n: number): string[] => { const s = String(n); const g = s.
 const states = (text: string, n: number): boolean => numberForms(n).some((f) => new RegExp(`(?<![\\d.,])${f.replace(/[.]/g, '\\.')}(?![\\d]|[.,]\\d)`).test(text));
 const DECISION = /^(ACCEPT|ACCEPTED|REJECT|REJECTED|REWORK)$/i;
 
+// K1 night 3 (04.12.2026): "5 rework" scored ✓ for REWORK 4 because a 4 stood elsewhere in the answer. A decision count is stated when the
+// number stands WITH its decision word: the number nearest to the word in its clause (", " · "; " · " and "), else in its sentence or table
+// row; every such number must be n. Numbers inside IDs (T2040, QMLOT-4), times, dates and percentages are no count; "non-accepted" /
+// "not accepted" is not the decision.
+const COUNT = /(?<![\w.,:\-…/])(\d{1,3}(?:,\d{3})+|\d+)(?![\w\-…/]|[.,:]\d|\s?%)/g;
+const numbersIn = (t: string, off: number) => [...t.matchAll(COUNT)].map((m) => ({ n: Number(m[1]!.replace(/,/g, '')), at: off + m.index!, end: off + m.index! + m[0].length }));
+const nearest = (nums: { n: number; at: number; end: number }[], at: number, end: number) =>
+  nums.map((x) => ({ ...x, d: x.end <= at ? at - x.end : x.at >= end ? x.at - end : 0 })).sort((a, b) => a.d - b.d || a.at - b.at)[0]?.n;
+export function decisionStated(text: string, decision: string, n: number): boolean {
+  const word = new RegExp(`(?<![\\w-])(?<!\\bnot )(?<!\\bnon[- ])${decision.toLowerCase().slice(0, 5)}\\w*`, 'gi');
+  const bound: number[] = [];
+  let off = 0;
+  for (const sentence of text.split(/(?<=[.!?])\s+|\n/)) {
+    const start = text.indexOf(sentence, off); off = start + sentence.length;
+    for (const w of sentence.matchAll(word)) {
+      const at = start + w.index!, end = at + w[0].length;
+      const clauses = [...sentence.matchAll(/[^,;]+?(?=,\s|;\s|\sand\s|$)|(?<=\sand\s)[^,;]+?(?=,\s|;\s|$)/g)];
+      const own = clauses.find((c) => start + c.index! <= at && end <= start + c.index! + c[0].length);
+      const inClause = own !== undefined ? nearest(numbersIn(own[0], start + own.index!), at, end) : undefined;
+      const v = inClause ?? nearest(numbersIn(sentence, start), at, end);
+      if (v !== undefined) bound.push(v);
+    }
+  }
+  return bound.length > 0 && bound.every((v) => v === n);
+}
+
 /** owner 22.11.2026 („die bewertung der antwort unten ist sinnfrei“): instead of counting calls and seconds, the core facts of the case —
  *  taken from the ISA-95 work record by the same rule for both answers — and whether each answer states them. machineOf: a raw machine name
  *  → its model element (or undefined); namesOf: an element → every name the record and the model give it */
@@ -226,6 +289,12 @@ export function factCheck(text: string, rec: Record<string, unknown>, machineOf:
   // a machine is named when any name in the answer resolves to it (sgm-04 for sgm-004) — the model decides, not the spelling
   const said = new Set<string>();
   for (const m of text.matchAll(/[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*\d[A-Za-z0-9]*/g)) { const el = machineOf(m[0]); if (el !== undefined) said.add(el); }
+  // a type the record says did not come whole (own 8D run 24.11.: no inspection lot and no NCR came, the counts named 421 and 23) is no fact
+  // to score: its number in the record is not the case's
+  const short = new Set((Array.isArray(rec['notes']) ? rec['notes'] : []).flatMap((n) => { const m = /^not all entries came: ([A-Za-z]+):/.exec(String(n)); return m ? [m[1]!] : []; }));
+  // a record UNSaC calls incomplete (its walk stopped at the time budget: the types after the cut are empty, the counts too) gives no counts
+  // to score — only what does not depend on how far the walk came (the machine)
+  const cut = (Array.isArray(rec['notes']) && rec['notes'].some((n) => /walk stopped/i.test(String(n)))) || (rec['complete'] === false && short.size === 0);
   // a machine's own breakdown: the machine is the anchor, not a fact — its last order is (the newest confirmation that names it)
   if (onMachine && anchorOf.type === 'Machine') {
     // the newest confirmation that names the machine; where the record holds none, the newest job order on it (own breakdown run 24.11.:
@@ -250,7 +319,10 @@ export function factCheck(text: string, rec: Record<string, unknown>, machineOf:
     const runningJob = runningOrders.size === 1 ? runningJobs[0] : undefined;
     const vals = orderVals(runningJob ?? newest);
     const order = productionOrderOf(vals);
-    if (order !== undefined) facts.push({ label: runningJob !== undefined ? 'its running order' : 'its last order', expect: order, hit: idStated(text, order) || vals.some((v) => v !== order && idStated(text, v)) });
+    // the newest entry of a record whose walk stopped is not the last order — what came after the cut is missing (K1 night 2 review: 0
+    // confirmations came, the September job order was scored as "its last order" of a machine that ran until the stop); a job order the ERP
+    // gives as Running is the running order however far the walk came
+    if (order !== undefined && (runningJob !== undefined || !cut)) facts.push({ label: runningJob !== undefined ? 'its running order' : 'its last order', expect: order, hit: idStated(text, order) || vals.some((v) => v !== order && idStated(text, v)) });
     ran.clear();
   }
   for (const [el, names] of ran) facts.push({ label: 'machine that actually ran', expect: [...names].join(' = '), hit: said.has(el) || [...names].some((n) => low.includes(n.toLowerCase())) });
@@ -262,12 +334,6 @@ export function factCheck(text: string, rec: Record<string, unknown>, machineOf:
     const one = entries.filter((e) => e.informationObjectType === type);
     if (one.length === 1 && idOf(one[0]!) !== '') facts.push({ label, expect: idOf(one[0]!), hit: idStated(text, idOf(one[0]!)) });
   }
-  // a type the record says did not come whole (own 8D run 24.11.: no inspection lot and no NCR came, the counts named 421 and 23) is no fact
-  // to score: its number in the record is not the case's
-  const short = new Set((Array.isArray(rec['notes']) ? rec['notes'] : []).flatMap((n) => { const m = /^not all entries came: ([A-Za-z]+):/.exec(String(n)); return m ? [m[1]!] : []; }));
-  // a record UNSaC calls incomplete (its walk stopped at the time budget: the types after the cut are empty, the counts too) gives no counts
-  // to score — only what does not depend on how far the walk came (the machine)
-  const cut = (Array.isArray(rec['notes']) && rec['notes'].some((n) => /walk stopped/i.test(String(n)))) || (rec['complete'] === false && short.size === 0);
   const count = (re: RegExp) => entries.filter((e) => re.test(e.informationObjectType ?? '')).length;
   const lots = count(/^MaterialLot$/), ils = count(/^InspectionLot$/);
   if (lots > 1 && !cut && !short.has('MaterialLot')) facts.push({ label: 'number of material lots', expect: lots.toLocaleString('en'), hit: states(text, lots) });
@@ -275,7 +341,7 @@ export function factCheck(text: string, rec: Record<string, unknown>, machineOf:
   // the decisions of the inspection lots, counted
   const dec = new Map<string, number>();
   for (const e of entries) if (e.informationObjectType === 'InspectionLot') for (const v of Object.values(e.data ?? {})) if (typeof v === 'string' && DECISION.test(v)) { const d = v.toUpperCase().replace(/ED$/, ''); dec.set(d, (dec.get(d) ?? 0) + 1); break; }
-  for (const [d, n] of [...dec].sort()) if (ils > 0 && !cut && !short.has('InspectionLot')) facts.push({ label: `inspection lots decided ${d}`, expect: String(n), hit: states(text, n) && low.includes(d.toLowerCase().slice(0, 5)) });
+  for (const [d, n] of [...dec].sort()) if (ils > 0 && !cut && !short.has('InspectionLot')) facts.push({ label: `inspection lots decided ${d}`, expect: String(n), hit: decisionStated(text, d, n) });
   // good and scrap of the confirmations, summed
   const sum = (re: RegExp) => { let s = 0, any = false; for (const e of entries) if (/Confirmation/i.test(e.informationObjectType ?? '')) for (const [k, v] of Object.entries(e.data ?? {})) if (re.test(k) && typeof v === 'number') { s += v; any = true; } return any ? s : undefined; };
   const good = sum(/^good_?qty$|^yield_?qty$/i), scrap = sum(/^scrap_?qty$/i);
@@ -324,8 +390,26 @@ export function idStated(text: string, id: string): boolean {
     const stem = id.slice(0, id.length - b.length);
     if (b.length >= 3 && id.endsWith(b) && stem.length >= 6 && text.includes(stem)) return true;
   }
+  // a list after a head ID: "<full ID>, T1738 and T1821" (the next ones by their end, without …) or "NCR-AUTO-…T1723, …T1738 and …T1821"
+  // (already the head shortened, the stem nowhere in full; K1 night 2 QA review of f482887: both answers named three NCRs so, two were
+  // scored ✗). An item states the ID when it is the ID's end (with a digit, three characters or more) and the list's head belongs to the
+  // same stem: the head in full starts with it, or the head's shortened start is the stem's start (six characters or more)
+  for (const m of text.matchAll(SERIES)) {
+    const head = m[1]!;
+    const cut = /^(.*?)(?:…|\.\.\.)/.exec(head)?.[1];
+    for (const raw of m[2]!.split(SERIES_SEP)) {
+      const b = raw.replace(/^(?:…|\.\.\.)/, '').replace(/^[^A-Za-z0-9]+/, '');
+      if (b.length < 3 || !/\d/.test(b) || !id.endsWith(b) || b.length >= id.length) continue;
+      const stem = id.slice(0, id.length - b.length);
+      if (cut === undefined ? head.startsWith(stem) && stem.length >= 6 : cut.length >= 6 && stem.startsWith(cut)) return true;
+    }
+  }
   return false;
 }
+// a list of IDs: a head token (in full or shortened with …), then items after ", " / " and " / " und " / "&" / ";" / "/"
+const SERIES_SEP = /\s*,\s*(?:and\s+|und\s+)?|\s+(?:and|und|&)\s+|\s*;\s*|\s*\/\s*/;
+const SERIES_ITEM = String.raw`(?:…|\.\.\.)?[A-Za-z0-9][A-Za-z0-9_.:\-]*[A-Za-z0-9]`;
+const SERIES = new RegExp(String.raw`([A-Za-z0-9][A-Za-z0-9_.:\-]*(?:(?:…|\.\.\.)[A-Za-z0-9_.:\-]*[A-Za-z0-9])?)((?:(?:${SERIES_SEP.source})${SERIES_ITEM})+)`, 'g');
 // object.id from 0.7.8 on is the raw key; an older subject token is decoded
 const raw = (id: string): string => { if (!/%[0-9A-F]{2}/.test(id)) return id; try { return decodeURIComponent(id); } catch { return id; } };
 
@@ -352,4 +436,48 @@ export function historianSpan(win: { from: number; to: number }, anchorType: str
   }
   const to = Math.min(now, win.to);
   return { from: Math.max(win.from, to - maxSpan), to };
+}
+
+/** The systems a Use Case reads, taken from its work record specification: every source whose profile is one of the specification's
+ *  information object types. The export lane needs these systems even when UNSaC's walk was cut short; taken from the walk's entries,
+ *  a slow hub left the export lane with no system at all, and its answer then claimed the plant held no data for a known order.
+ *  @param site      the plant site of the model: its files (the work record specifications are among them) and its sources
+ *  @param profiles  the model's profiles, to match a profile id to its object type (kgNodeLabel)
+ *  @param specId    the workRecordSpecificationID of the Use Case
+ *  @returns the source ids, sorted; none when the specification is unknown */
+export function useCaseSystems(site: { files: { path: string; json: unknown }[]; sources: { sourceId: string; json: unknown }[] }, profiles: { profileId: string; json: unknown }[], specId: string): string[] {
+  const asObject = (x: unknown): Record<string, unknown> => (typeof x === 'object' && x !== null ? (x as Record<string, unknown>) : {});
+  const specification = site.files.find((f) => asObject(f.json)['workRecordSpecificationID'] === specId);
+  if (specification === undefined) return [];
+  const declared = asObject(specification.json)['informationObjectTypes'];
+  const objectTypes = new Set((Array.isArray(declared) ? declared : []).map((t) => String(asObject(t)['type'] ?? '')));
+  // a profile names its object type in kgNodeLabel; a profile without it is named after its id (SMProfile-<type>)
+  const typeOfProfile = (p: { profileId: string; json: unknown }): string => String(asObject(p.json)['kgNodeLabel'] ?? p.profileId.replace(/^SMProfile-/, ''));
+  const profilesOfUseCase = new Set(profiles.filter((p) => objectTypes.has(typeOfProfile(p))).map((p) => p.profileId));
+  const sourcesOfUseCase = site.sources.filter((src) => profilesOfUseCase.has(String(asObject(src.json)['profileRef'] ?? '')));
+  return [...new Set(sourcesOfUseCase.map((src) => src.sourceId))].sort();
+}
+
+/** The export lane's notes file: one line per system saying how its export was pulled and how many rows it gave, so the answer can tell
+ *  "not pulled" from "pulled, nothing found". A system whose pull gave no rows has no csv file, and its line says so. With no system at
+ *  all there is nothing to describe, and no notes file is written: an empty notes file was read out in the answers as plant data.
+ *  @returns the file's text, or undefined when no file is to be written */
+export function exportNotes(recipe: RecipeLine[]): string | undefined {
+  if (recipe.length === 0) return undefined;
+  const noteLine = (r: RecipeLine): string => {
+    const fileName = r.system.endsWith('.csv') ? r.system : `${r.system}.csv`;
+    const rows = `${r.rows.toLocaleString('en')} row${r.rows === 1 ? '' : 's'}`;
+    const noFile = r.rows === 0 ? ' (no file)' : '';
+    return `${fileName}: ${r.search} — ${rows}${noFile}`;
+  };
+  return recipe.map(noteLine).join('\n') + '\n';
+}
+
+/** The period's records as they stood at one moment: a version received after `at` is left out. Both Compare lanes are built from one
+ *  snapshot of the plant's records; a version that arrived while the preparation ran would otherwise reach one lane and not the other,
+ *  and the two answers would give different figures for the same record.
+ *  @param values  the period's records (each with the time it was received)
+ *  @param at      the moment of the snapshot (ms since the epoch) */
+export function* asOfPeriod<R extends { receivedAt: number }>(values: Iterable<R>, at: number): Generator<R> {
+  for (const r of values) if (r.receivedAt <= at) yield r;
 }

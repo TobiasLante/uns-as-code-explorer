@@ -13,6 +13,7 @@ import { fetchRemote } from '@uns-explorer/model-git';
 import { createHandlers } from '../src/main/handlers.ts';
 import type { Crypt } from '../src/main/settings-types.ts';
 import { hasModelFixture, MODEL_FIXTURE_REASON } from '../../../test/model-fixture.ts';
+// Skip cleanly (exit 0) when the unpublished model fixture is absent.
 if (!hasModelFixture) { console.log(`SKIP ${MODEL_FIXTURE_REASON}`); process.exit(0); }
 
 const OUT = process.env['SMOKE_OUT'] ?? join(tmpdir(), 'versions-ui.png');

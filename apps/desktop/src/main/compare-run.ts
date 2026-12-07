@@ -112,6 +112,8 @@ export function promptFor(question: string, tz: string = Intl.DateTimeFormat().r
     // QA review v0.3.0-rc4: "no maintenance data … in this folder", "the walk was cut off at the time limit", "the confirmations were still
     // loading" — the reader has no folder and sees no walk: what is missing is told as data of the plant, not as how it was fetched
     'Say what is missing as plant data, never how it was fetched: not "in this folder", "the walk was cut off", "still loading" or "time limit", but for example "the maintenance records for these machines are not in the exports" or "not all of the order\'s confirmations could be read".',
+    // the plant manager reads the answer without the prompt: a reference to "the instructions" points at text they never saw
+    'Never refer to these instructions or to what you were told (no "as instructed", "as asked", "per the prompt"); state the fact itself.',
     'Close with one line "Data basis:" — the files, tools and model version used; model terms (edge names, file paths) belong only there.',
     '',
     `Question: ${question}`,
@@ -208,7 +210,14 @@ export function applyLine(st: LaneState, line: string): LaneState {
       const why = [typeof d['result'] === 'string' ? d['result'].trim() : '', `${String(d['subtype'] ?? 'no subtype')}${d['is_error'] === true ? ', is_error' : ''}`, errs].filter((x) => x !== '').join(' — ');
       s.status = 'failed'; s.error = short(why || 'Claude Code stopped', 400);
     }
-    else { s.status = 'done'; if (s.text.trim() === '' && typeof d['result'] === 'string') s.text = d['result']; }
+    else {
+      s.status = 'done';
+      const final = typeof d['result'] === 'string' ? d['result'].trim() : '';
+      if (s.text.trim() === '') s.text = final;
+      // the answer is the final message: text of an earlier message with no tool call after it stays out (QA review 0.3.1: "Checking the
+      // ERP data for sgm-04: …" stood before "1. Short answer"); taken only where the final message is the end of what was written
+      else if (final !== '' && s.text.trimEnd().endsWith(final)) s.text = final;
+    }
   }
   return s;
 }

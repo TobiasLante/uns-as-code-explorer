@@ -1,4 +1,4 @@
-// 0.3.0 view D in the REAL page (owner 27.11.2026 "canvas freigegeben"): the Model Explorer shows every class of the model over the broker
+// 0.3.0 view D in the REAL page: the Model Explorer shows every class of the model over the broker
 // in the three layers; a click on a class lights it and what it connects to, the panel tells the links in words; a click on a link opens
 // that class; a click on the empty canvas clears. Base: smoke/broker-model.ts (same start, same broker). A broker with UNSaC's unsac.query.model (UNSaC 0.8.1 M1) — the demo, or a local one with the responder — then the start as a
 // person has it: the saved model is the OLD default (the git on GitHub), the page connects and opens the model by itself; the Model

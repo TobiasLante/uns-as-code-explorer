@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.3 (2026-12-07)
+- **Compare no longer holds the app on large orders.** Preparing an 8D order, following an order through its job orders, lots and
+  inspection lots, and reading the machine keys of a session went through every record in one pass; on the demo broker that held the
+  app for more than a second. These steps now let the app breathe while they work.
+- **Both answers of a Compare read the same records.** The plant lane and the export lane now take one snapshot of the session's
+  records, so a record that changes during the preparation can no longer give the two answers different numbers.
+- **The export lane takes its systems from the Use Case.** A work record cut short by the plant's server left the export lane with no
+  system and an empty notes file; the systems now come from the Use Case's specification. No empty notes file is written.
+- **A breakdown question reads the 48 hours before the stop** (or the last 48 hours for a running machine), not the machine's whole
+  history.
+- **The evaluation of the answers is stricter and fairer.** A decision count counts only when the number stands with its decision
+  word; a shortened series of NCR numbers ("…T1738 and …T1821") is read as stated; an incomplete work record gives no "last order" of
+  a stopped machine, and the preparation line says what is missing and why.
+- **The header and lane badges wrap instead of being cut**, and a query the plant's server did not answer in time is told apart from
+  no server at all.
+- **The recipe search's example comes from your data**, not from our demo plant.
+
 ## 0.3.2 (2026-12-03)
 - **The demo plant connects again after the 2-hour session, without a restart.** In a company network that checks encrypted traffic
   with its own certificates, 0.3.1 accepted the demo plant's connection only for the one certificate the browser had checked at the

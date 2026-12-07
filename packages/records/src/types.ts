@@ -49,6 +49,11 @@ export interface RecordIndex {
   withKey?(value: string): BusinessRecord[];
   /** every record, by sourceId then id */
   all(): BusinessRecord[];
+  /** the live records of the sources `take` accepts (by the source's id and its contract label), source by source, in no given order —
+   *  no copy and no sort, and the other sources are not touched, so a caller that needs a few classes does not go over every record. A
+   *  caller may let the event loop through between records; a record added meanwhile may or may not come. Optional: a stand-in index of a
+   *  test may lack it */
+  ofSources?(take: (sourceId: string, label: string | undefined) => boolean): Iterable<BusinessRecord>;
   /** UX-P8C: the records of sourceId whose data[field] is value (a string, or a number as its String), by id. Like byKey and all
    *  it answers from views kept between calls (rebuilt only after an add), so a caller asking per record stays fast on a hub
    *  with ~12 000 records. The returned arrays are the caller's: changing one never changes the index. */

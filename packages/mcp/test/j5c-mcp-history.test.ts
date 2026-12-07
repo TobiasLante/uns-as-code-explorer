@@ -84,5 +84,7 @@ test('H4 read only: the six tools of before + recordHistory + orderContext (PIN 
   // PIN MOVED windowQuery (opt-b3, 20.11.2026, F22, owner decision „window questions summed in UNSaC central“): asks UNSaC for sums — reads only
   // PIN MOVED elementOf (cap-freeze, 29.11.2026, rc4 freeze: the answer check asked resolveName for every value of a 7,577-entry work record):
   // resolveName's element_id from the model's name table, no answer made — reads the model only
-  assert.deepEqual(Object.keys(createUnsContext(session(), REF)).sort(), ['activeLimits', 'checkEdge', 'countCheck', 'elementOf', 'fill', 'follow', 'getElement', 'joinedRecords', 'limitsAt', 'machineSignals', 'modelGaps', 'modelSources', 'orderContext', 'planCheck', 'recordHistory', 'resolveName', 'warm', 'windowQuery', 'workRecord']);
+  // PIN MOVED followAsync, orderContextAsync (LEAD, 02.12.2026, K1 night 2: order_context held the app's main process over a second while it
+  // followed an order of 6,000 records): the same follow and order context with the event loop let through — read only, as follow and orderContext
+  assert.deepEqual(Object.keys(createUnsContext(session(), REF)).sort(), ['activeLimits', 'checkEdge', 'countCheck', 'elementOf', 'fill', 'follow', 'followAsync', 'getElement', 'joinedRecords', 'limitsAt', 'machineSignals', 'modelGaps', 'modelSources', 'orderContext', 'orderContextAsync', 'planCheck', 'recordHistory', 'resolveName', 'warm', 'windowQuery', 'workRecord']);
 });

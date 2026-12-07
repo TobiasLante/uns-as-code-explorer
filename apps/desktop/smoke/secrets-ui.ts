@@ -18,6 +18,7 @@ import { createHandlers } from '../src/main/handlers.ts';
 import type { HandlerEnv } from '../src/main/handlers.ts';
 import type { Crypt } from '../src/main/settings-types.ts';
 import { hasModelFixture, MODEL_FIXTURE_REASON } from '../../../test/model-fixture.ts';
+// Without the unpublished model fixture this smoke cannot run; report SKIP and exit 0 so a public checkout stays green.
 if (!hasModelFixture) { console.log(`SKIP ${MODEL_FIXTURE_REASON}`); process.exit(0); }
 
 const SECRETS = ['pw-hub-UI', 'eyJHUB.UI', 'eyJDEMO.UI', 'tok-acme-UI'];

@@ -3,6 +3,7 @@ import type { BusinessRecord } from '@uns-explorer/records';
 import { linksOf, warmLinks } from '@uns-explorer/relations';
 import type { Session } from '@uns-explorer/session';
 import type { FollowLink, FollowStep } from './follow-types.ts';
+import { drain, drainAsync } from './stepped.ts';
 
 function isa95(session: Session, sourceId: string): string | undefined {
   const cur = session.model();
@@ -14,7 +15,19 @@ function isa95(session: Session, sourceId: string): string | undefined {
   return isa['part'] !== undefined ? `${isa['objectModel']} · Part ${isa['part']}` : isa['objectModel'];
 }
 
+/** a record and what it links to, level by level up to maxDepth, each record once — in one go (a test, a script, a small model) */
 export function followRecord(session: Session, sourceId: string, id: string, maxDepth: number): FollowStep[] | undefined {
+  return drain(followSteps(session, sourceId, id, maxDepth));
+}
+
+/** the same follow with the event loop let through while it walks — the app's main process takes this one: an order with its job orders,
+ *  lots and confirmations is a walk over thousands of records */
+export function followRecordAsync(session: Session, sourceId: string, id: string, maxDepth: number): Promise<FollowStep[] | undefined> {
+  return drainAsync(followSteps(session, sourceId, id, maxDepth));
+}
+
+/** the follow as steps: it yields after each record it has read the links of, so a caller can let the event loop through */
+export function* followSteps(session: Session, sourceId: string, id: string, maxDepth: number): Generator<void, FollowStep[] | undefined> {
   const cur = session.model();
   const index = session.records();
   if (!cur || !index) return undefined;
@@ -60,6 +73,7 @@ export function followRecord(session: Session, sourceId: string, id: string, max
       const isa = isa95(session, record.sourceId);
       if (isa !== undefined) step.isa95 = isa;
       steps.push(step);
+      yield;
 
       if (depth < maxDepth) {
         for (const l of links) {
@@ -89,7 +103,7 @@ const LOAD_PER_ROUND = 100;
  *  same Follow (a miss does not take the place of the next one; a round that loads nothing goes on with the next) — a record with
  *  2,000 *_ref fields asked for all at once. */
 export async function followRecordLoading(session: Session, sourceId: string, id: string, maxDepth: number): Promise<FollowStep[] | undefined> {
-  let steps = followRecord(session, sourceId, id, maxDepth);
+  let steps = await followRecordAsync(session, sourceId, id, maxDepth);
   const handed = new Set<string>();
   for (let round = 0; round < maxDepth && steps !== undefined; round++) {
     const wanted = new Map<string, { sourceId: string; id: string }>();
@@ -103,7 +117,7 @@ export async function followRecordLoading(session: Session, sourceId: string, id
     }
     if (wanted.size === 0) break;
     for (const k of wanted.keys()) handed.add(k);
-    if ((await session.loadRecords([...wanted.values()])) > 0) steps = followRecord(session, sourceId, id, maxDepth);
+    if ((await session.loadRecords([...wanted.values()])) > 0) steps = await followRecordAsync(session, sourceId, id, maxDepth);
   }
   return steps;
 }

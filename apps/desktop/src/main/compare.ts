@@ -36,6 +36,16 @@ const fileOf = (id: string): string => `${id.replace(/[^\w.-]/g, '_')}.csv`;
 // ~200 k rows read back from disk took 6 s in one go — the event loop is let through every
 // BREATHE_ROWS rows, so the app stays responsive while the exports are written
 const BREATHE_ROWS = 2000;
+// owner 01.12.2026 (stability criterion K4, answer "2"): a breakdown is diagnosed from the 48 hours before the stop — without a window
+// UNSaC walked the machine's whole history (rockwell-01 on the demo installation: 2,202 records in 120 s, the hub late) and the record
+// never came whole. B2MML has no field for a window length, so the one who asks sets it (from / to of unsac.query.record)
+const BREAKDOWN_WINDOW_MS = 48 * 3600_000;
+
+/** the work record request of a question: its use case (spec), the anchor, and the question's window where it has one */
+export function recordRequest(spec: { spec: string; anchorType: string }, anchorId: string, question: Pick<CompareQuestion, 'window'> | undefined): { spec: string; anchor: { type: string; id: string }; from?: string; to?: string } {
+  const w = question?.window;
+  return { spec: spec.spec, anchor: { type: spec.anchorType, id: anchorId }, ...(w !== undefined ? { from: w.from, to: w.to } : {}) };
+}
 const breathe = () => new Promise<void>((r) => setImmediate(r));
 /** csv() for a large file: the event loop is let through every BREATHE_ROWS rows, so the app does not stall while Compare prepares */
 export async function csvAsync(head: string[], rows: Iterable<unknown[]>): Promise<string> {
@@ -43,18 +53,24 @@ export async function csvAsync(head: string[], rows: Iterable<unknown[]>): Promi
   for (const r of rows) { lines.push(r.map(csvCell).join(',')); if (lines.length % BREATHE_ROWS === 0) await breathe(); }
   return lines.join('\r\n') + '\r\n';
 }
+/** one record of the session's record index, as `session.records().all()` gives it */
+export type SessionRecord = ReturnType<NonNullable<ReturnType<Session['records']>>['all']>[number];
 /** the raw exports: per IT source of the site that holds records, "<sourceId>.csv" — the record's own data fields (the broker's names, the
  *  values as the system sent them), one row per record (its newest state); and machine-signals.csv — the machine topics with their last
  *  value. Never a joined or resolved column. This is Compare's left side; a source with many rows is written to a file on disk row by row
- *  instead of being held as text. `extra` holds period records read without keeping them in the session; they are merged in, the newer wins. */
-export async function systemExports(session: Session, model: Model, siteName: string, link?: Linker, extra?: Iterable<{ sourceId: string; id: string; data?: unknown; load?: () => string; receivedAt: number }>): Promise<ExportFile[]> {
+ *  instead of being held as text. `extra` holds period records read without keeping them in the session; they are merged in, the newer wins.
+ *  `snapshot`: the session's records taken once by the caller, so that the other Compare lane reads the same state; without it the
+ *  session's records as they are now. */
+export async function systemExports(session: Session, model: Model, siteName: string, link?: Linker, extra?: Iterable<{ sourceId: string; id: string; data?: unknown; load?: () => string; receivedAt: number }>, snapshot?: readonly SessionRecord[]): Promise<ExportFile[]> {
   const site = model.sites.find((x) => x.name === siteName);
   if (site === undefined) return [];
   // 0.2.23-rc1: `extra` = records a comparison read for its period without keeping them in the session — merged in, the newer version wins
   // an extra record may come as its JSON text — parsed only while its source's file is written,
   // and never all sources' records as objects at once
   type Rec = ReturnType<NonNullable<ReturnType<Session['records']>>['all']>[number];
-  let recs: (Rec | (Omit<Rec, 'data'> & { data?: unknown; load?: () => string }))[] = session.records()?.all() ?? [];
+  // the records as the caller took them once for both Compare lanes (else the session as it is now): read twice from the live session,
+  // a record that changed in between gave the two lanes two different figures
+  let recs: (Rec | (Omit<Rec, 'data'> & { data?: unknown; load?: () => string }))[] = snapshot !== undefined ? [...snapshot] : session.records()?.all() ?? [];
   if (extra !== undefined) {
     const by = new Map<string, (typeof recs)[number]>();
     let n = 0;
@@ -419,12 +435,15 @@ export async function compareQuestions(session: Session | undefined, model: Mode
     check: ['the chain lot → job order → order along the model\'s relations, each with its file', 'lots marked planned (job order) or actual (confirmation)',
       'inspection lots matched by value only', nothing],
   });
+  // the window ends at the stop (the time of the status that says the machine is not running); a machine that runs is checked up to now
+  const windowEnd = down !== undefined ? stopped![1].at : Date.now();
+  const window = { from: new Date(windowEnd - BREAKDOWN_WINDOW_MS).toISOString(), to: new Date(windowEnd).toISOString() };
   if (asked !== undefined) q.push({
-    id: 'breakdown', skill: 'breakdown-diagnosis', anchor: { tool: 'joinedRecords', args: { element: asked.alias } },
-    de: down !== undefined ? `Die Maschine ${asked.alias} steht (Status ${stopped![1].value}). Diagnose: letzte Signale, laufender Auftrag, Grenzwerte — was ist die wahrscheinliche Ursache?`
-      : `Prüfe die Maschine ${asked.alias}: läuft sie, was sagen die letzten Signale, der laufende Auftrag und die Grenzwerte — gibt es Anzeichen für eine Störung?`,
-    en: down !== undefined ? `Machine ${asked.alias} has stopped (status ${stopped![1].value}). Diagnose it: last signals, the running order, its limits — what is the likely cause?`
-      : `Check machine ${asked.alias}: is it running, what do its last signals, the running order and its limits say — any sign of a fault?`,
+    id: 'breakdown', skill: 'breakdown-diagnosis', anchor: { tool: 'joinedRecords', args: { element: asked.alias } }, window,
+    de: down !== undefined ? `Die Maschine ${asked.alias} steht (Status ${stopped![1].value}). Diagnose aus den 48 Stunden vor dem Stillstand (${window.from} bis ${window.to}): letzte Signale, laufender Auftrag, Grenzwerte — was ist die wahrscheinliche Ursache?`
+      : `Prüfe die Maschine ${asked.alias}: läuft sie in den letzten 48 Stunden (${window.from} bis ${window.to}), was sagen die letzten Signale, der laufende Auftrag und die Grenzwerte — gibt es Anzeichen für eine Störung?`,
+    en: down !== undefined ? `Machine ${asked.alias} has stopped (status ${stopped![1].value}). Diagnose it from the 48 hours before the stop (${window.from} to ${window.to}): last signals, the running order, its limits — what is the likely cause?`
+      : `Check machine ${asked.alias}: is it running in the last 48 hours (${window.from} to ${window.to}), what do its last signals, the running order and its limits say — any sign of a fault?`,
     check: [`${asked.alias} shown as ${asked.machine}${identity !== undefined ? ` with the mapping file ${identity.path}` : ''}`, 'the last machine signals with their time',
       'plan (job order) and actual (confirmation) kept apart', 'limits from the recipe / machine settings with their source', nothing],
   });

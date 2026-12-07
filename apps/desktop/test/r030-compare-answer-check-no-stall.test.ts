@@ -58,7 +58,12 @@ function workRecord(spec: unknown): Record<string, unknown> {
   for (let i = 0; i < 800; i++) entries.push({ informationObjectType: 'InspectionLot', object: { class: 'InspectionLot', sourceId: 'sim-v5-qms-inspections', id: `QL-X-${i}` }, path: p('InspectionLot', 'FOR_ORDER'), data: { lot_no: `QL-X-${i}`, order_ref: ORDER, machine_ref: `sgm-0${i % 9}`, decision: i % 50 === 0 ? 'REJECT' : 'ACCEPT' } });
   for (let i = 0; i < 20; i++) entries.push({ informationObjectType: 'OperationsEvent', object: { class: 'Ncr', sourceId: 'sim-v5-qms-ncrs', id: `NCR-FILL-7-${i}` }, path: p('Ncr', 'RECORDS'), data: { ncr_no: `NCR-FILL-7-${i}`, inspection_lot_ref: `QL-X-${i * 50}`, machine_ref: `sgm-0${i % 9}` } });
   for (let i = 0; i < 40; i++) entries.push({ informationObjectType: 'JobOrder', object: { class: 'JobOrder', sourceId: 'erp-job-orders', id: `JO-X-${i}` }, path: p('JobOrder', 'FOR_ORDER'), data: { job_order_no: `JO-X-${i}`, workorder_ref: ORDER, machine_ref: `sgm-0${i % 9}`, start_planned: iso(i) } });
-  return { workRecordSpecificationID: spec, anchor: { type: 'ProductionOrder', id: ORDER }, entries, counts: { entries: entries.length }, complete: true, ms: 40,
+  // PIN MOVED (LEAD 04.12.2026, K1 night 3 fix "an incomplete record says so in the preparation line"): the fixture's counts named a
+  // pseudo class "entries"; UNSaC counts per information object type (apps/unsac/server/record.mjs:386 counts[x.type]), so the app read
+  // "entries: 0 of 3018 came" and — since the fix shows it — said "not complete" for a complete record. The counts now say what UNSaC says.
+  const counts: Record<string, number> = {};
+  for (const e of entries as { informationObjectType: string }[]) counts[e.informationObjectType] = (counts[e.informationObjectType] ?? 0) + 1;
+  return { workRecordSpecificationID: spec, anchor: { type: 'ProductionOrder', id: ORDER }, entries, counts, complete: true, ms: 40,
     views: { signals: { machines: ['sgm-004', 'sgm-005'].map((e) => ({ element: e, request: { element: `werk1.sgm.line-a.${e}`, from: iso(0), to: iso(5000) } })) } } };
 }
 

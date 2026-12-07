@@ -1,5 +1,6 @@
 // The page: renders the view models the main process returns. Every text from the broker is escaped.
 import { parseChangelog, whatsNewFor, changeHtml } from './whatsnew.ts';
+import { statusText } from './status-line.ts';
 import type { ConnectRequest, ExplorerApi, McpTool, OrderRow, DecisionRow } from '../main/api.ts';
 import type { PublicConnect } from '../main/settings-types.ts';
 import { clearTransportWarning, hostOf, httpsOrigin, sameBroker } from '../main/url-policy.ts';
@@ -510,15 +511,26 @@ async function refresh(): Promise<void> {
   // QA v0.3.0-rc1 (1008 px window): the header cut the line after "wss://nats-dem…" and the key never showed — the key comes first now,
   // the whole line stays in the tooltip
   const keyWord = dkText !== '' ? (dk!.kind === 'activation' ? '2-hour key' : dk!.kind === 'personal' ? `personal key${dk!.name ? ' ' + dk!.name : ''}` : 'shipped key') : '';
-  $('status').textContent = st.connected ? `${keyWord !== '' ? `${keyWord} · ` : ''}${st.url} · ${st.topics.toLocaleString('en')} topics · ${st.messages.toLocaleString('en')} msgs${st.index ? ` · index ${st.index.pointers.toLocaleString('en')} pointers` : ''}` : connectingSince > 0 ? 'connecting …' : 'not connected';
-  $('status').title = $('status').textContent ?? '';
+  // a short line that fits the bar; the full text in the tooltip
+  const status = statusText(st, keyWord, connectingSince);
+  // the line in its parts: the bar may break it onto a second line between two parts, never inside one (a cut "model UN…" said nothing)
+  const parts = [status.line];
   // 0.2.7 UX-SC1 (owner 29.10.2026: "einloggen -> connected -> scanning", "der Fortschritt muss sichtbar sein")
   const sc = st.connected ? st.scan : undefined;
-  if (sc?.state === 'scanning') $('status').textContent += ` · scanning ${Math.min(sc.done + 1, Math.max(sc.streams, 1))}/${sc.streams || '…'}`;
+  if (sc?.state === 'scanning') parts.push(`scanning ${Math.min(sc.done + 1, Math.max(sc.streams, 1))}/${sc.streams || '…'}`);
   $('scan').classList.toggle('hidden', sc === undefined);
   $('scan').classList.toggle('done', sc?.state === 'done');
   if (sc) $('scan').innerHTML = scanHtml(sc);
-  if (st.model) $('status').textContent += ` · model ${modelName(st.model.source ?? '', st.model.tag)} (${st.model.site})`;
+  const modelPart = st.model ? `model ${modelName(st.model.source ?? '', st.model.tag)} (${st.model.site})` : undefined;
+  if (modelPart !== undefined) parts.push(modelPart);
+  const segments = parts.flatMap((part) => part.split(' · '));
+  $('status').replaceChildren(...segments.flatMap((text, i) => {
+    const seg = document.createElement('span');
+    seg.className = 'status-part';
+    seg.textContent = text;
+    return i === 0 ? [seg] : [' · ', seg];
+  }));
+  $('status').title = modelPart !== undefined ? `${status.title} · ${modelPart}` : status.title;
   // 0.2.0 L1: never silent when the broker connection is gone
   const down = st.connected && st.link !== undefined && st.link.state !== 'open';
   $('status').classList.toggle('down', down);

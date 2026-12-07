@@ -188,6 +188,8 @@ export interface UnsContext {
   getElement(nameOrElementId: string): Answer<Element>;
   joinedRecords(nameOrElementId: string, opts?: { from?: number; to?: number; profileId?: string; limit?: number }): Answer<JoinedRecords>;
   follow(sourceId: string, id: string, depth?: number): Answer<FollowStepOut[]>;
+  /** the same follow with the event loop let through while it walks — the app's main process asks this one */
+  followAsync?(sourceId: string, id: string, depth?: number): Promise<Answer<FollowStepOut[]>>;
   activeLimits(nameOrElementId: string, opts?: { article?: string; at?: number; operation?: string }): Answer<ActiveLimits>;
   /** 0.2.21 F10: the limits in force at `at` — the recipe and settings versions in git then (needs the model's git history) */
   limitsAt?(nameOrElementId: string, opts: { article?: string; at?: number; operation?: string }): Promise<Answer<ActiveLimits>>;
@@ -209,6 +211,8 @@ export interface UnsContext {
   recordHistory(sourceId: string, id: string): Promise<Answer<RecordHistory>>;
   /** 0.7.2-j: the order in one call (plan, actual machines, material lots, inspection lots) */
   orderContext?(order: string): Answer<OrderContext>;
+  /** the same context with the event loop let through while the order is followed — the app's main process asks this one */
+  orderContextAsync?(order: string): Promise<Answer<OrderContext>>;
   /** 0.2.22 F27: the order's records per class counted by UNSaC's window query against those held — a gap is an unknown */
   countCheck?(order: string): Promise<Unknown[]>;
   /** 0.2.22 context layer (ISA-95 Work Record): the WorkRecord of a WorkRecordSpecification for an anchor, every page */

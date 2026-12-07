@@ -43,6 +43,8 @@ const NORM_TEXT: Record<string, [string, string, string]> = {
 };
 const DOMAIN_NAME: Record<Domain, string> = { equipment: 'Equipment', material: 'Material', personnel: 'Personnel', operations: 'Operations', batch: 'Batch', quality: 'Quality', intelligence: 'Model care', other: 'Other' };
 
+/** one link of a class as seen from that class: 'out' when the class is the source, 'in' when it is the target; `type` is the relation
+ *  and `id` the class on the other end — so the side panel can tell the links in words without knowing which end it started from */
 export interface LayerLink { dir: 'out' | 'in'; type: string; id: string }
 /** what a class connects to: its links in both directions, never itself, each (direction, relation, class) once, in the map's order */
 export function layerNeighbors(links: readonly MapLink[], id: string): LayerLink[] {

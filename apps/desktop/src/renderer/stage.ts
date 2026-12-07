@@ -26,6 +26,16 @@ export function inputsHtml(st: CompareRunState, lane: 'plain' | 'plant', esc: (t
   return { summary: `What this side was given · ${files.length} input${files.length === 1 ? '' : 's'}${n > 0 ? `, ${n.toLocaleString('en')} rows` : ''}`, body };
 }
 
+/** whether the page keeps asking for the answer check once both answers have ended
+ *  @param st       the run's state
+ *  @param endedAt  when both answers had ended (ms)
+ *  @param now      the time now (ms) */
+export function waitForCheck(st: Pick<CompareRunState, 'checking' | 'inputs' | 'claims' | 'claimsNote'>, endedAt: number, now: number): boolean {
+  // the record asked again: as long as the app says so
+  if (st.checking === true) return true;
+  return st.inputs?.record !== undefined && st.claims === undefined && st.claimsNote === undefined && now - endedAt < 120_000;
+}
+
 /** 0.2.22 rc8 (owner 21.11.2026 „ja“): the IDs of an answer against the work record — the same rule for both sides */
 /** the evaluation of both answers, once both have ended (owner 21./22.11.2026: „wo ist die bewertung … unten“, „die bewertung … ist sinnfrei“):
  *  the core facts of the case, taken from the ISA-95 work record by a fixed rule, and whether each answer states them; then the IDs an
@@ -71,6 +81,9 @@ export function claimsHtml(c: Claims | undefined, esc: (t: string) => string): s
 }
 const STATUS: Record<LaneState['status'], string> = { starting: 'starting', thinking: 'thinking', tool: 'looking it up', writing: 'writing', done: 'done', failed: 'stopped with an error', stopped: 'stopped' };
 
+/** a part of the answer frame (compare-run.ts promptFor: "1. Short answer", "2. Facts", "3. What cannot be answered"), alone on its line */
+const ANSWER_PART = /^\s*[123]\.\s+(Short answer|Facts|What cannot be answered)\s*$/i;
+
 /** the answer as HTML: escaped, then headings, lists, tables, **bold**, `code` — nothing else */
 export function answerHtml(text: string, esc: (t: string) => string): string {
   const inline = (t: string) => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
@@ -87,6 +100,8 @@ export function answerHtml(text: string, esc: (t: string) => string): string {
     }
     const h = /^(#{1,4})\s+(.*)$/.exec(l);
     if (h) { out.push(`<h4>${inline(h[2]!)}</h4>`); continue; }
+    // the three parts of the answer frame both sessions are given are its headings, not a list (QA review 0.3.1: "• Short answer")
+    if (ANSWER_PART.test(l)) { out.push(`<h4>${inline(l.trim())}</h4>`); continue; }
     if (/^\s*([-*]|\d+\.)\s+/.test(l)) {
       const items: string[] = [];
       while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i]!)) { items.push(`<li>${inline(lines[i]!.replace(/^\s*([-*]|\d+\.)\s+/, ''))}</li>`); i++; }
@@ -216,10 +231,13 @@ export function initStage(api: ExplorerApi, $: <T extends HTMLElement>(id: strin
     render(st);
     if (wasChecking && st.checking !== true) void repaintPrep?.();
     wasChecking = st.checking === true;
-    // rc8: the claim check comes after both answers — polled until it is there (at most two minutes after the end)
+    // rc8: the claim check comes after both answers — polled until it is there (at most two minutes after the end). While the record is
+    // asked again (checking) the page waits as long as the app does: the app ends checking on every path, and UNS-as-Code may take up to
+    // 125 s per ask (QA review 0.3.1: the page stopped asking after 120 s and kept "asking UNS-as-Code for it again" for good, while the
+    // app had long said that no record came)
     const ended = Object.values(st.lanes).every((l) => ['done', 'failed', 'stopped'].includes(l.status));
     if (ended && endedAt === 0) endedAt = Date.now();
-    const waitClaims = (st.inputs?.record !== undefined || st.checking === true) && st.claims === undefined && st.claimsNote === undefined && Date.now() - endedAt < 120_000;
+    const waitClaims = waitForCheck(st, endedAt, Date.now());
     if (ended && !waitClaims && polling !== undefined) { clearInterval(polling); polling = undefined; }
   }
   async function run(): Promise<void> {

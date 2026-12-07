@@ -2,7 +2,7 @@
 // as a person pulls them, and the claim check — the same rule for both answers
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { caseWindow, claimCheck, userExports, userKeys } from '../src/main/export-lane.ts';
+import { caseWindow, claimCheck, userExports, userKeys, userKeysAsync } from '../src/main/export-lane.ts';
 
 const rec = {
   anchor: { type: 'ProductionOrder', id: 'PO-100' },
@@ -302,4 +302,18 @@ test('E24 an NCR named by the inspection lot it records counts; the lot alone, o
   assert.ok(lotOnly.facts.some((f) => f.label === 'nonconformance report (NCR)' && !f.hit), JSON.stringify(lotOnly.facts));
   const denied = factCheck('There is no NCR for lot QMLOT-A-rk-01-rk-01-001262.', r, () => undefined);
   assert.ok(denied.facts.some((f) => f.label === 'nonconformance report (NCR)' && !f.hit), JSON.stringify(denied.facts));
+});
+
+test('a machine\'s keys are read over a big pool with the event loop let through, to the same keys', async () => {
+  const big = Array.from({ length: 20000 }, (_, i) => ({ sourceId: 'erp-bde', id: `R-${i}`, data: { machine_ref: i === 15000 ? 'sgm-04' : `xyz-${i}` } }));
+  // PIN MOVED (LEAD, 02.12.2026, K1 night 2 — r031-user-exports-no-stall): was "the loop ran >= 5 times", the count the old step of 2,000
+  // rows gave over 20,000 rows; the steps are now sliced by time (15 ms of work, views/stepped.ts), so the count follows the machine's
+  // speed. What the test is for — the app stays responsive during the pass — is now asserted directly, and stricter: the event loop ran
+  // during the pass, and no gap between two of its turns reached 50 ms (a 300 ms step would have passed the old count)
+  let ticks = 0, gap = 0, last = performance.now();
+  const timer = setInterval(() => { ticks++; const t = performance.now(); gap = Math.max(gap, t - last); last = t; }, 0);
+  const keys = await userKeysAsync(big, 'Machine', 'sgm-004');
+  clearInterval(timer);
+  assert.deepEqual(keys.sort(), ['sgm-004', 'sgm-04']);
+  assert.ok(ticks >= 1 && gap < 50, `the loop ran ${ticks} times during the pass, the longest gap ${Math.round(gap)} ms`);
 });

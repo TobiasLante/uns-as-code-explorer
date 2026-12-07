@@ -100,6 +100,211 @@ class TopicEntry implements TopicState {
   }
 }
 
+// an id as a subject token: as it is when it can stand there, percent-encoded as the Explorer decodes it (a dot, a blank, a wildcard).
+// SEC-9: none for an id encodeURIComponent cannot encode (a lone surrogate threw, and Follow failed with it)
+function idTokens(id: string): string[] {
+  let encoded: string;
+  try { encoded = encodeURIComponent(id).replace(/\./g, '%2E').replace(/\*/g, '%2A'); } catch { return []; }
+  return [...new Set([...(/^[^\s.*>]+$/.test(id) ? [id] : []), encoded])];
+}
+// SEC-1 (audit 0.2.14 #1, critical): a filter from model strings (pattern, sourceId, site) with whitespace, a control character, an
+// empty token or a wildcard inside a token is dropped here — CR/LF in it became protocol lines on the customer's broker
+function filterOf(pattern: string, values: Record<string, string>): string | undefined {
+  const f = pattern.split('.').map((t) => { const m = /^\{(\w+)\}$/.exec(t); return m === null ? t : Object.hasOwn(values, m[1]!) ? values[m[1]!]! : '*'; }).join('.');
+  return isSafeSubject(f) ? f : undefined;
+}
+
+/** the IT business patterns that carry all of the given tokens ("{sourceId}", "{id}"): the current form first, then the previous one,
+ *  each pattern once */
+function itPatterns(patterns: SubjectPattern[], tokens: string[]): SubjectPattern[] {
+  return patterns.filter((p, i, all) => p.world === 'it' && p.separator === '.' && tokens.every((t) => p.pattern.includes(t)) && all.findIndex((q) => q.pattern === p.pattern) === i);
+}
+
+/** what the classifier gets to see of one topic */
+function classifyInputOf(state: TopicState): ClassifyInput {
+  const input: ClassifyInput = { times: state.samples.map((s) => s.receivedAt) };
+  if (state.last?.ok) input.value = state.last.value;
+  const meta = state.meta;
+  if (meta) {
+    if (meta.stream !== undefined) input.stream = meta.stream;
+    if (meta.qos !== undefined) input.mqtt = { qos: Number(meta.qos) as 0 | 1 | 2, retained: meta.retained === 'true' };
+    if (meta.key !== undefined) input.kafka = { key: meta.key === 'true', compacted: meta.compacted === 'true' };
+  }
+  return input;
+}
+
+/** 0.3.0 memory: the same classification and the same meta (stream, history) are one object for all topics that have them, not one per
+ *  topic (both are only read); at most SHARED_MAX remembered, then a new one stays the topic's own */
+function createSharedPools(): { classification(c: Classification): Classification; meta(m: Readonly<Record<string, string>>): Readonly<Record<string, string>> } {
+  const sharedOnes = new Map<string, Classification>();
+  const sharedMeta = new Map<string, Readonly<Record<string, string>>>();
+  const SHARED_MAX = 10000;
+  return {
+    classification(c) {
+      const k = `${c.kind}\u0000${c.certain}\u0000${c.reason}`;
+      const had = sharedOnes.get(k);
+      if (had !== undefined) return had;
+      if (sharedOnes.size < SHARED_MAX && Object.keys(c).length === 3) sharedOnes.set(k, c);
+      return c;
+    },
+    meta(meta) {
+      let k = '';
+      for (const [a, b] of Object.entries(meta)) k += `${a}\u0000${b}\u0000`;
+      const had = sharedMeta.get(k);
+      if (had !== undefined) return had;
+      if (sharedMeta.size < SHARED_MAX) sharedMeta.set(k, meta);
+      return meta;
+    },
+  };
+}
+
+const byTopic = (a: TopicState, b: TopicState) => (a.topic < b.topic ? -1 : a.topic > b.topic ? 1 : 0);
+
+/** the new topics put in their place of the sorted list (in place for a few, one merge pass for many); gives the sorted list */
+function mergeSorted(sorted: TopicState[], add: TopicState[]): TopicState[] {
+  if (add.length <= 256) {
+    for (const t of add) { let lo = 0, hi = sorted.length; while (lo < hi) { const m = (lo + hi) >> 1; if (byTopic(sorted[m]!, t) < 0) lo = m + 1; else hi = m; } sorted.splice(lo, 0, t); }
+    return sorted;
+  }
+  const out: TopicState[] = [];
+  let j = 0;
+  for (const t of sorted) { while (j < add.length && byTopic(add[j]!, t) < 0) out.push(add[j++]!); out.push(t); }
+  while (j < add.length) out.push(add[j++]!);
+  return out;
+}
+
+/** the IT sources of the site that send nothing yet, and how many topics each has in the current and the previous form (undefined when
+ *  nothing could be asked) */
+async function askSources(cur: { model: Model; site: string; patterns: SubjectPattern[] }, states: Map<string, TopicEntry>, read: (filter: string) => Promise<{ subjects: number; read: number } | undefined>): Promise<Record<string, { now: number; before: number }> | undefined> {
+  const site = cur.model.sites.find((x) => x.name === cur.site);
+  if (!site) return undefined;
+  const worlds = cur.model.convention?.json['worlds'];
+  const it = worlds !== null && typeof worlds === 'object' && !Array.isArray(worlds) ? (worlds as Record<string, unknown>)['it'] : undefined;
+  const cats = it !== null && typeof it === 'object' && Array.isArray((it as { categories?: unknown }).categories) ? (it as { categories: unknown[] }).categories : [];
+  const isIt = (src: { json: Record<string, unknown> }) => cats.includes(cur.model.profiles.find((p) => p.profileId === src.json['profileRef'])?.json['category']);
+  const sendingNow = new Set([...states.values()].flatMap((st) => (st.resolution?.kind === 'record' && st.resolution.previous === undefined ? [st.resolution.source.sourceId] : [])));
+  // the business patterns of the current form first, then of the previous one (each pattern once)
+  const pats = itPatterns(cur.patterns, ['{sourceId}']);
+  const result: Record<string, { now: number; before: number }> = {};
+  let able = false;
+  for (const src of site.sources) {
+    if (!isIt(src) || sendingNow.has(src.sourceId)) continue;
+    const e = { now: 0, before: 0 };
+    let asked = false;
+    for (const p of pats) {
+      const filter = filterOf(p.pattern, { sourceId: src.sourceId, site: cur.site });
+      if (filter === undefined) continue;
+      const r = await read(filter);
+      if (r === undefined) continue;
+      asked = true;
+      if (p.previous !== undefined) e.before += r.subjects; else e.now += r.subjects;
+    }
+    if (asked) { result[src.sourceId] = e; able = true; }
+  }
+  if (!able && Object.keys(result).length === 0 && pats.length > 0 && site.sources.some((x) => isIt(x) && !sendingNow.has(x.sourceId))) return undefined;
+  return result;
+}
+
+const ASK_AGAIN_MS = 120000;
+const ASKED_MAX = 5000, LOAD_RECORDS_MAX = 100, LOAD_FILTERS_MAX = 400;
+
+/** the subject filters of the wanted records that are worth asking now; marks the records as asked (in `asked`, the oldest forgotten first) */
+function pickFilters(wanted: { sourceId: string; id: string }[], cur: { site: string }, site: { sources: { sourceId: string }[] }, pats: SubjectPattern[], asked: Map<string, number>): Set<string> {
+  const filters = new Set<string>();
+  const now = Date.now();
+  let records = 0;
+  for (const w of wanted) {
+    if (records >= LOAD_RECORDS_MAX) break;
+    if (w.id === '' || !site.sources.some((x) => x.sourceId === w.sourceId)) continue;
+    const k = w.sourceId + '\u0000' + w.id;
+    const at = asked.get(k);
+    if (at !== undefined && now - at < ASK_AGAIN_MS) continue;
+    const mine = new Set<string>();
+    for (const token of idTokens(w.id)) for (const p of pats) {
+      const f = filterOf(p.pattern, { sourceId: w.sourceId, site: cur.site, id: token });
+      if (f !== undefined && !filters.has(f)) mine.add(f);
+    }
+    if (mine.size === 0) continue;
+    // SEC-9: what does not fit any more is left for the next call, not marked as asked
+    if (filters.size + mine.size > LOAD_FILTERS_MAX) break;
+    for (const f of mine) filters.add(f);
+    records++;
+    asked.delete(k);
+    asked.set(k, now);
+    if (asked.size > ASKED_MAX) asked.delete(asked.keys().next().value!);
+  }
+  return filters;
+}
+
+interface Limits { size: number; historyMs: number; historyMax: number; historyBytes: number; bytesOf: WeakMap<Sample, number> }
+
+// SEC-10: how many of the oldest entries to drop so that the payloads of the rest fit in historyBytes — the newest always stays
+function overBudget(xs: Sample[], lim: Limits): number {
+  let sum = 0;
+  for (let i = xs.length - 1; i >= 0; i--) {
+    sum += lim.bytesOf.get(xs[i]!) ?? 0;
+    if (sum > lim.historyBytes && i < xs.length - 1) return i + 1;
+  }
+  return 0;
+}
+
+/** the new sample into the topic's samples and history, within the limits of count, age and bytes; `newest` is the topic's newest receive
+ *  time including this sample */
+function addSample(state: TopicEntry, sample: Sample, newest: number, lim: Limits): void {
+  // the entry's lists to change here: its own, or a new one (of one sample; for the empty one); history never the same list as samples
+  let ss = state.samples;
+  if (ss === NO_SAMPLES) ss = [];
+  let hs = state.history;
+  if (hs === ss || hs === NO_SAMPLES) hs = hs.slice();
+  // 0.3.0 memory: a first entry as an array of one (a push on [] reserves room for 17 — most topics hold one message)
+  if (ss.length === 0) ss = [sample]; else ss.push(sample);
+  if (ss.length > lim.size) ss.splice(0, ss.length - lim.size);
+  const over = overBudget(ss, lim);
+  if (over > 0) ss.splice(0, over);
+  // the entries older than newest − historyMs go (in place; the same entries in the same order as a filter)
+  let kept = 0;
+  for (let i = 0; i < hs.length; i++) if (hs[i]!.receivedAt >= newest - lim.historyMs) hs[kept++] = hs[i]!;
+  hs.length = kept;
+  if (sample.receivedAt >= newest - lim.historyMs) { if (hs.length === 0) hs = [sample]; else hs.push(sample); }
+  if (hs.length > lim.historyMax) hs.splice(0, hs.length - lim.historyMax);
+  const overH = overBudget(hs, lim);
+  if (overH > 0) hs.splice(0, overH);
+  state.samples = ss;
+  state.history = hs;
+  state.newest = newest;
+}
+
+// loadSource / readSource: a whole IT source, its subject filter in each form; deliver = where the messages go instead of the session
+async function readSourceWith(opts: SessionOptions, cur: { model: Model; site: string; patterns: SubjectPattern[] } | undefined, sourceId: string, lo: { from?: number }, deliver: ((m: Message) => void) | undefined): Promise<{ subjects: number; read: number; complete?: boolean } | undefined> {
+  const read = opts.connector.readNewest?.bind(opts.connector);
+  const site = cur?.model.sites.find((x) => x.name === cur.site);
+  if (!cur || !site || read === undefined || !site.sources.some((x) => x.sourceId === sourceId)) return undefined;
+  const pats = itPatterns(cur.patterns, ['{sourceId}']);
+  let out: { subjects: number; read: number; complete?: boolean } | undefined;
+  for (const p of pats) {
+    const filter = filterOf(p.pattern, { sourceId, site: cur.site });
+    if (filter === undefined) continue;
+    const r = await read(filter, { ...(lo.from !== undefined ? { from: lo.from } : {}), ...(deliver !== undefined ? { deliver } : {}) });
+    if (r === undefined) continue;
+    // 0.2.22 D: complete only when every filter was read to its end
+    out = { subjects: (out?.subjects ?? 0) + r.subjects, read: (out?.read ?? 0) + r.read, ...(r.complete !== undefined ? { complete: r.complete && (out?.complete ?? true) } : {}) };
+  }
+  return out;
+}
+
+/** the records the pointer index names for one node and value, read 500 subjects at a time */
+async function loadIndexed(connector: SessionOptions['connector'], node: string, value: string): Promise<{ pointers: number; read: number } | undefined> {
+  const ri = connector.readIndex?.bind(connector);
+  const rl = connector.readLast?.bind(connector);
+  if (ri === undefined || rl === undefined) return undefined;
+  const ps = await ri(`index.${indexToken(node)}.${indexToken(value)}.>`);
+  if (ps === undefined) return undefined;
+  const subjects = [...new Set(ps.map((p) => p.subject))];
+  let read = 0;
+  for (let i = 0; i < subjects.length; i += 500) read += (await rl(subjects.slice(i, i + 500))) ?? 0;
+  return { pointers: subjects.length, read };
+}
+
 /** the live picture of one broker connection: each topic's latest state, the records by source, what the model expects */
 export function createSession(opts: SessionOptions): Session {
   // 0.3.0 memory: the tree keeps no messages — the session keeps the last one (TopicEntry), nothing read the tree's copies
@@ -110,13 +315,13 @@ export function createSession(opts: SessionOptions): Session {
   // SEC-10 (audit 0.2.14 #10): per topic at most this many payload bytes in history and in samples (the oldest go, the newest stays)
   const historyBytes = opts.historyBytes ?? 2 * 1024 * 1024;
   const bytesOf = new WeakMap<Sample, number>();
+  const limits: Limits = { size, historyMs, historyMax, historyBytes, bytesOf };
   const states = new Map<string, TopicEntry>();
   // 0.2.17 R0217-GAPS-FAST: the topics sorted once per new topic, not on every call (the app asks every second; 30,000 topics on the demo)
   let sorted: TopicState[] | undefined;
   // 0.3.0 (QA compare runs 27.11.2026: the demo hub grows by thousands of topics while Compare runs, ~270 k in all): a new topic no longer
   // throws the sorted list away — it waits here and is put in its place on the next read, instead of all topics sorted anew (~0.5 s)
   let newTopics: TopicState[] = [];
-  const byTopic = (a: TopicState, b: TopicState) => (a.topic < b.topic ? -1 : a.topic > b.topic ? 1 : 0);
   let current: { model: Model; site: string; patterns: SubjectPattern[] } | undefined;
   let index: RecordIndex | undefined;
   // 0.3.0 (QA journey on rc3: machine_signals went over all ~285 k topics, a copy of the sorted list each call): the topics per instance
@@ -135,84 +340,11 @@ export function createSession(opts: SessionOptions): Session {
   // SEC-9 (audit 0.2.14 #9): at most ASKED_MAX remembered (the oldest go first); per call at most LOAD_RECORDS_MAX records in at most
   // LOAD_FILTERS_MAX filters — a record with 2,000 *_ref fields gave 4,000 filters in one call
   const asked = new Map<string, number>();
-  const ASK_AGAIN_MS = 120000;
-  const ASKED_MAX = 5000, LOAD_RECORDS_MAX = 100, LOAD_FILTERS_MAX = 400;
-  // an id as a subject token: as it is when it can stand there, percent-encoded as the Explorer decodes it (a dot, a blank, a wildcard).
-  // SEC-9: none for an id encodeURIComponent cannot encode (a lone surrogate threw, and Follow failed with it)
-  const idTokens = (id: string): string[] => {
-    let encoded: string;
-    try { encoded = encodeURIComponent(id).replace(/\./g, '%2E').replace(/\*/g, '%2A'); } catch { return []; }
-    return [...new Set([...(/^[^\s.*>]+$/.test(id) ? [id] : []), encoded])];
-  };
-  // SEC-1 (audit 0.2.14 #1, critical): a filter from model strings (pattern, sourceId, site) with whitespace, a control character, an
-  // empty token or a wildcard inside a token is dropped here — CR/LF in it became protocol lines on the customer's broker
-  const filterOf = (pattern: string, values: Record<string, string>): string | undefined => {
-    const f = pattern.split('.').map((t) => { const m = /^\{(\w+)\}$/.exec(t); return m === null ? t : Object.hasOwn(values, m[1]!) ? values[m[1]!]! : '*'; }).join('.');
-    return isSafeSubject(f) ? f : undefined;
-  };
   let completing: { model: Model; site: string; run: Promise<Record<string, { now: number; before: number }> | undefined> } | undefined;
-  async function askSources(cur: { model: Model; site: string; patterns: SubjectPattern[] }, read: (filter: string) => Promise<{ subjects: number; read: number } | undefined>): Promise<Record<string, { now: number; before: number }> | undefined> {
-    const site = cur.model.sites.find((x) => x.name === cur.site);
-    if (!site) return undefined;
-    const worlds = cur.model.convention?.json['worlds'];
-    const it = worlds !== null && typeof worlds === 'object' && !Array.isArray(worlds) ? (worlds as Record<string, unknown>)['it'] : undefined;
-    const cats = it !== null && typeof it === 'object' && Array.isArray((it as { categories?: unknown }).categories) ? (it as { categories: unknown[] }).categories : [];
-    const isIt = (src: { json: Record<string, unknown> }) => cats.includes(cur.model.profiles.find((p) => p.profileId === src.json['profileRef'])?.json['category']);
-    const sendingNow = new Set([...states.values()].flatMap((st) => (st.resolution?.kind === 'record' && st.resolution.previous === undefined ? [st.resolution.source.sourceId] : [])));
-    // the business patterns of the current form first, then of the previous one (each pattern once)
-    const pats = cur.patterns.filter((p, i, all) => p.world === 'it' && p.separator === '.' && p.pattern.includes('{sourceId}') && all.findIndex((q) => q.pattern === p.pattern) === i);
-    const result: Record<string, { now: number; before: number }> = {};
-    let able = false;
-    for (const src of site.sources) {
-      if (!isIt(src) || sendingNow.has(src.sourceId)) continue;
-      const e = { now: 0, before: 0 };
-      let asked = false;
-      for (const p of pats) {
-        const filter = filterOf(p.pattern, { sourceId: src.sourceId, site: cur.site });
-        if (filter === undefined) continue;
-        const r = await read(filter);
-        if (r === undefined) continue;
-        asked = true;
-        if (p.previous !== undefined) e.before += r.subjects; else e.now += r.subjects;
-      }
-      if (asked) { result[src.sourceId] = e; able = true; }
-    }
-    if (!able && Object.keys(result).length === 0 && pats.length > 0 && site.sources.some((x) => isIt(x) && !sendingNow.has(x.sourceId))) return undefined;
-    completed = { model: cur.model, site: cur.site, result };
-    return result;
-  }
+  const pools = createSharedPools();
   function classifyState(state: TopicState): void {
-    const input: ClassifyInput = { times: state.samples.map((s) => s.receivedAt) };
-    if (state.last?.ok) input.value = state.last.value;
-    const meta = state.meta;
-    if (meta) {
-      if (meta.stream !== undefined) input.stream = meta.stream;
-      if (meta.qos !== undefined) input.mqtt = { qos: Number(meta.qos) as 0 | 1 | 2, retained: meta.retained === 'true' };
-      if (meta.key !== undefined) input.kafka = { key: meta.key === 'true', compacted: meta.compacted === 'true' };
-    }
-    state.classification = shared(classify(input));
+    state.classification = pools.classification(classify(classifyInputOf(state)));
   }
-  // 0.3.0 memory: the same classification and the same meta (stream, history) are one object for all topics that have them, not one per
-  // topic (both are only read); at most SHARED_MAX remembered, then a new one stays the topic's own
-  const sharedOnes = new Map<string, Classification>();
-  const sharedMeta = new Map<string, Readonly<Record<string, string>>>();
-  const SHARED_MAX = 10000;
-  function shared(c: Classification): Classification {
-    const k = `${c.kind}\u0000${c.certain}\u0000${c.reason}`;
-    const had = sharedOnes.get(k);
-    if (had !== undefined) return had;
-    if (sharedOnes.size < SHARED_MAX && Object.keys(c).length === 3) sharedOnes.set(k, c);
-    return c;
-  }
-  function sharedMetaOf(meta: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
-    let k = '';
-    for (const [a, b] of Object.entries(meta)) k += `${a}\u0000${b}\u0000`;
-    const had = sharedMeta.get(k);
-    if (had !== undefined) return had;
-    if (sharedMeta.size < SHARED_MAX) sharedMeta.set(k, meta);
-    return meta;
-  }
-
   function addRecord(state: TopicState): void {
     if (!index) return;
     const resolution = state.resolution;
@@ -228,16 +360,6 @@ export function createSession(opts: SessionOptions): Session {
     });
   }
 
-  // SEC-10: how many of the oldest entries to drop so that the payloads of the rest fit in historyBytes — the newest always stays
-  function overBudget(xs: Sample[]): number {
-    let sum = 0;
-    for (let i = xs.length - 1; i >= 0; i--) {
-      sum += bytesOf.get(xs[i]!) ?? 0;
-      if (sum > historyBytes && i < xs.length - 1) return i + 1;
-    }
-    return 0;
-  }
-
   function ingest(m: Message): void {
     const node = tree.insert(m);
     const d = decodeWith(opts.decoders, m);
@@ -250,7 +372,7 @@ export function createSession(opts: SessionOptions): Session {
       if (current) { state.resolution = shareResolution(resolveTopic(m.topic, current.model, current.site, current.patterns)); ofInstance(state); }
     }
     state.node = node;
-    if (m.meta !== undefined) state.meta = sharedMetaOf(m.meta); else delete state.meta;
+    if (m.meta !== undefined) state.meta = pools.meta(m.meta); else delete state.meta;
     state.keep(m.payload, d);
     const sample: Sample = d?.ok ? { receivedAt: m.receivedAt, value: d.value } : { receivedAt: m.receivedAt };
     // 0.3.0 (same: a weak map entry per topic is marked in an extra pass): the size of a topic's first sample stays on the topic while it is
@@ -259,27 +381,7 @@ export function createSession(opts: SessionOptions): Session {
     if (state.samples.length === 0 && state.history.length === 0) state.firstBytes = m.payload.byteLength; else bytesOf.set(sample, m.payload.byteLength);
     // before the lists change (newest is read from the last sample when it is that one's)
     const newest = Math.max(state.newest ?? m.receivedAt, m.receivedAt);
-    // the entry's lists to change here: its own, or a new one (of one sample; for the empty one); history never the same list as samples
-    let ss = state.samples;
-    if (ss === NO_SAMPLES) ss = [];
-    let hs = state.history;
-    if (hs === ss || hs === NO_SAMPLES) hs = hs.slice();
-    // 0.3.0 memory: a first entry as an array of one (a push on [] reserves room for 17 — most topics hold one message)
-    if (ss.length === 0) ss = [sample]; else ss.push(sample);
-    if (ss.length > size) ss.splice(0, ss.length - size);
-    const over = overBudget(ss);
-    if (over > 0) ss.splice(0, over);
-    // the entries older than newest − historyMs go (in place; the same entries in the same order as a filter)
-    let kept = 0;
-    for (let i = 0; i < hs.length; i++) if (hs[i]!.receivedAt >= newest - historyMs) hs[kept++] = hs[i]!;
-    hs.length = kept;
-    if (sample.receivedAt >= newest - historyMs) { if (hs.length === 0) hs = [sample]; else hs.push(sample); }
-    if (hs.length > historyMax) hs.splice(0, hs.length - historyMax);
-    const overH = overBudget(hs);
-    if (overH > 0) hs.splice(0, overH);
-    state.samples = ss;
-    state.history = hs;
-    state.newest = newest;
+    addSample(state, sample, newest, limits);
     if (d?.ok) {
       const before = state.lastOk;
       if (before !== undefined && JSON.stringify(before) !== JSON.stringify(d.value)) {
@@ -292,25 +394,6 @@ export function createSession(opts: SessionOptions): Session {
     state.last = d;
     classifyState(state);
     addRecord(state);
-  }
-
-  // loadSource / readSource: a whole IT source, its subject filter in each form; deliver = where the messages go instead of the session
-  async function readSourceWith(sourceId: string, lo: { from?: number }, deliver: ((m: Message) => void) | undefined): Promise<{ subjects: number; read: number; complete?: boolean } | undefined> {
-    const cur = current;
-    const read = opts.connector.readNewest?.bind(opts.connector);
-    const site = cur?.model.sites.find((x) => x.name === cur.site);
-    if (!cur || !site || read === undefined || !site.sources.some((x) => x.sourceId === sourceId)) return undefined;
-    const pats = cur.patterns.filter((p, i, all) => p.world === 'it' && p.separator === '.' && p.pattern.includes('{sourceId}') && all.findIndex((q) => q.pattern === p.pattern) === i);
-    let out: { subjects: number; read: number; complete?: boolean } | undefined;
-    for (const p of pats) {
-      const filter = filterOf(p.pattern, { sourceId, site: cur.site });
-      if (filter === undefined) continue;
-      const r = await read(filter, { ...(lo.from !== undefined ? { from: lo.from } : {}), ...(deliver !== undefined ? { deliver } : {}) });
-      if (r === undefined) continue;
-      // 0.2.22 D: complete only when every filter was read to its end
-      out = { subjects: (out?.subjects ?? 0) + r.subjects, read: (out?.read ?? 0) + r.read, ...(r.complete !== undefined ? { complete: r.complete && (out?.complete ?? true) } : {}) };
-    }
-    return out;
   }
 
   return {
@@ -342,7 +425,7 @@ export function createSession(opts: SessionOptions): Session {
     topic(topic: string): TopicState | undefined {
       return states.get(topic);
     },
-    // the count without sorting and copying the list — the status line asks it every second
+    // The number of topics without sorting and copying the list; the status line asks for it every second and topics() is too slow for that with many topics.
     topicCount(): number {
       return states.size;
     },
@@ -354,15 +437,7 @@ export function createSession(opts: SessionOptions): Session {
       else if (newTopics.length > 0) {
         const add = newTopics.sort(byTopic);
         newTopics = [];
-        if (add.length <= 256) {
-          for (const t of add) { let lo = 0, hi = sorted.length; while (lo < hi) { const m = (lo + hi) >> 1; if (byTopic(sorted[m]!, t) < 0) lo = m + 1; else hi = m; } sorted.splice(lo, 0, t); }
-        } else {
-          const out: TopicState[] = [];
-          let j = 0;
-          for (const t of sorted) { while (j < add.length && byTopic(add[j]!, t) < 0) out.push(add[j++]!); out.push(t); }
-          while (j < add.length) out.push(add[j++]!);
-          sorted = out;
-        }
+        sorted = mergeSorted(sorted, add);
       }
       return sorted.slice();
     },
@@ -380,7 +455,7 @@ export function createSession(opts: SessionOptions): Session {
       if (completed?.model === cur.model && completed.site === cur.site) return completed.result;
       // one asking at a time: a second call while the first runs waits for it (the app asks from its status poll and from Gaps)
       if (completing?.model === cur.model && completing.site === cur.site) return completing.run;
-      const run = askSources(cur, read);
+      const run = askSources(cur, states, read).then((r) => { if (r !== undefined) completed = { model: cur.model, site: cur.site, result: r }; return r; });
       completing = { model: cur.model, site: cur.site, run };
       try { return await run; } finally { if (completing?.run === run) completing = undefined; }
     },
@@ -390,60 +465,34 @@ export function createSession(opts: SessionOptions): Session {
       const site = cur?.model.sites.find((x) => x.name === cur.site);
       if (!cur || !site || read === undefined) return 0;
       // the business patterns that name the source and the id: the current form first, then the previous one (each pattern once)
-      const pats = cur.patterns.filter((p, i, all) => p.world === 'it' && p.separator === '.' && p.pattern.includes('{sourceId}') && p.pattern.includes('{id}') && all.findIndex((q) => q.pattern === p.pattern) === i);
-      const filters = new Set<string>();
-      const now = Date.now();
-      let records = 0;
-      for (const w of wanted) {
-        if (records >= LOAD_RECORDS_MAX) break;
-        if (w.id === '' || !site.sources.some((x) => x.sourceId === w.sourceId)) continue;
-        const k = w.sourceId + '\u0000' + w.id;
-        const at = asked.get(k);
-        if (at !== undefined && now - at < ASK_AGAIN_MS) continue;
-        const mine = new Set<string>();
-        for (const token of idTokens(w.id)) for (const p of pats) {
-          const f = filterOf(p.pattern, { sourceId: w.sourceId, site: cur.site, id: token });
-          if (f !== undefined && !filters.has(f)) mine.add(f);
-        }
-        if (mine.size === 0) continue;
-        // SEC-9: what does not fit any more is left for the next call, not marked as asked
-        if (filters.size + mine.size > LOAD_FILTERS_MAX) break;
-        for (const f of mine) filters.add(f);
-        records++;
-        asked.delete(k);
-        asked.set(k, now);
-        if (asked.size > ASKED_MAX) asked.delete(asked.keys().next().value!);
-      }
+      const pats = itPatterns(cur.patterns, ['{sourceId}', '{id}']);
+      const filters = pickFilters(wanted, cur, site, pats, asked);
       if (filters.size === 0) return 0;
       return (await read([...filters])) ?? 0;
     },
     // 0.2.19 F5 (18.11.2026): a whole source, the newest first — its IT subject filter in the current and the previous form (as askSources
     // builds it), each read by connector.readNewest; what comes in is ingested like any message
     async loadSource(sourceId: string, lo: { from?: number } = {}): Promise<{ subjects: number; read: number; complete?: boolean } | undefined> {
-      return readSourceWith(sourceId, lo, undefined);
+      return readSourceWith(opts, current, sourceId, lo, undefined);
     },
     // 0.2.23-rc1 (own six-question run 24.11.2026: out of memory after six questions — each period read stayed in the session for good):
     // the source read like loadSource, but each record handed to onRecord (its newest version wins at the caller) and nothing kept
     async readSource(sourceId: string, lo: { from?: number }, onRecord: (r: { sourceId: string; id: string; data: unknown; receivedAt: number }) => void): Promise<{ subjects: number; read: number; complete?: boolean } | undefined> {
       const cur = current;
       if (!cur) return undefined;
-      return readSourceWith(sourceId, lo, (m) => {
+      return readSourceWith(opts, current, sourceId, lo, (m) => {
         const res = resolveTopic(m.topic, cur.model, cur.site, cur.patterns);
         if (res?.kind !== 'record' || res.source.sourceId !== sourceId) return;
         const d = decodeWith(opts.decoders, m);
-        if (d?.ok) onRecord({ sourceId, id: res.id, data: d.value, receivedAt: m.receivedAt });
+        // a record's data as the session's records hold it: the envelope's data object; a message without one is no record (QA review
+        // 0.3.1: the whole envelope went into the period's exports — a column "data" with JSON in it, "packed records that cannot be totalled")
+        const value = d?.ok ? d.value : undefined;
+        const data = typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>)['data'] : undefined;
+        if (typeof data === 'object' && data !== null && !Array.isArray(data)) onRecord({ sourceId, id: res.id, data, receivedAt: m.receivedAt });
       });
     },
     async loadIndexed(node: string, value: string): Promise<{ pointers: number; read: number } | undefined> {
-      const ri = opts.connector.readIndex?.bind(opts.connector);
-      const rl = opts.connector.readLast?.bind(opts.connector);
-      if (ri === undefined || rl === undefined) return undefined;
-      const ps = await ri(`index.${indexToken(node)}.${indexToken(value)}.>`);
-      if (ps === undefined) return undefined;
-      const subjects = [...new Set(ps.map((p) => p.subject))];
-      let read = 0;
-      for (let i = 0; i < subjects.length; i += 500) read += (await rl(subjects.slice(i, i + 500))) ?? 0;
-      return { pointers: subjects.length, read };
+      return loadIndexed(opts.connector, node, value);
     },
     async stop(): Promise<void> {
       await opts.connector.close();

@@ -5,6 +5,9 @@ function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+// Makes the in-memory index of the business records of one site. The records arrive one by one from the broker, so the index is kept up
+// to date record by record (add, replace, delete) and answers the reads — by source and id, by key value, by field value, in one stable
+// order — without sorting or copying all records anew for each question. The model gives it each source's label and key name.
 export function createRecordIndex(model: Model, site: string): RecordIndex {
   // 0.3.0 (QA journey on the live demo broker: major GCs of 0.4–1.1 s on a ~500 MB heap, almost all marking — per object): the records
   // per source, then by id — not one key string (source + id) made and kept per record
@@ -200,6 +203,10 @@ export function createRecordIndex(model: Model, site: string): RecordIndex {
     },
     fieldsOf(sourceId: string): string[] {
       return [...(names.get(sourceId)?.keys() ?? [])].sort();
+    },
+    // the records are kept per source, so a source the caller does not take is skipped whole
+    *ofSources(take: (sourceId: string, label: string | undefined) => boolean): Iterable<BusinessRecord> {
+      for (const [sourceId, m] of records) if (take(sourceId, labelAndKey(sourceId)?.label)) yield* m.values();
     },
     all(): BusinessRecord[] {
       return [...view()];

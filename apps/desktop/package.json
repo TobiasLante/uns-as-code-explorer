@@ -1,6 +1,6 @@
 {
   "name": "@uns-explorer/desktop",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "description": "UNS-as-Code Explorer — the Electron app: a thin shell that wires the packages together.",
   "license": "Apache-2.0",

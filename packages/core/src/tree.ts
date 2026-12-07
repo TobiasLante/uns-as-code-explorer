@@ -2,11 +2,11 @@ import type { Message, TopicNode, TreeOptions, LeafGroup } from './types.ts';
 
 // 0.3.0 memory (demo hub ~285 k topics, the tree ~1 KB per topic): a leaf shares this empty map until it gets a child — never written to
 const NO_CHILDREN: Map<string, TopicNode> = new Map();
-// 0.3.0 (QA journey on the live demo broker: major GCs of 0.4–1.1 s on a ~500 MB heap, almost all marking — per object): a node that keeps
-// no message shares these empty lists (the tree gives a node its own list on its first message, and is their only writer)
+// Share one frozen empty list between all nodes that hold no message yet. Fewer live objects means less work for the garbage collector's
+// marking phase on large trees. The tree gives a node its own list on its first message and is the only writer.
 const NO_HISTORY: Message[] = Object.freeze([]) as unknown as Message[];
 const NO_RECENT: number[] = Object.freeze([]) as unknown as number[];
-// 0.3.0 (same): a node holds its parent, its path is made from the parents when asked — not one array of the levels kept per node
+// A tree node. It stores a reference to its parent and builds `path` on demand, which avoids keeping one path array per node.
 class Node implements TopicNode {
   readonly name: string;
   readonly parent: Node | undefined;
@@ -15,7 +15,7 @@ class Node implements TopicNode {
   total = 0;
   declare last?: Message;
   history: Message[] = NO_HISTORY;
-  /** recent: one receive time as itself, more as their list (most topics hold one message) — a list of one made when asked */
+  /** Receive times. Most topics hold one message, so a single time is stored as a plain number to avoid allocating an array. The `recent` accessor always returns an array. */
   times: number | number[] = NO_RECENT;
   get recent(): number[] { const t = this.times; return typeof t === 'number' ? [t] : t; }
   set recent(r: number[]) { this.times = r.length === 1 ? r[0]! : r; }
@@ -29,6 +29,10 @@ class Node implements TopicNode {
   }
 }
 
+/**
+ * The tree of all topics seen on a broker: each message is inserted along its topic levels, and every node keeps its counts, last message,
+ * a short history and recent receive times. Nodes are kept small on purpose, as a hub can hold hundreds of thousands of topics.
+ */
 export class TopicTree {
   readonly root: TopicNode;
   private readonly separator: string;
@@ -52,8 +56,8 @@ export class TopicTree {
       const level = levels[i]!;
       let child = node.children.get(level);
       if (!child) {
-        // the level's name as V8's one copy (the node's name and its key): a record's id is the same string as the id in its payload, not a
-        // piece of the topic of its own (0.3.0, same)
+        // Object.keys({ [level]: 0 })[0] returns V8's internalized copy of the string. This turns the level, which is a slice of the topic
+        // string, into a flat string that does not keep the whole topic alive, and the node and the map key then share one string.
         const name = Object.keys({ [level]: 0 })[0]!;
         child = new Node(name, node as Node);
         if (node.children === NO_CHILDREN) (node as { children: Map<string, TopicNode> }).children = new Map();

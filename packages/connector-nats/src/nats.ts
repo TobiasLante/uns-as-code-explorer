@@ -257,12 +257,21 @@ export function createNatsConnector(options: { historyLimit?: number; windowLimi
       // 0.2.24: UNSaC's queries need no JetStream — set up before the history part, so a broker without it answers them too
       const queryNc = nc;
       // 0.2.22 Q: the window query of UNSaC central (0.7.7) — request/reply on a fixed subject; no responder ⇒ unavailable, not a throw
+      // whether UNSaC has answered a query on this connection: a later timeout is then a busy UNSaC, not a missing one
+      let unsacAnswered = false;
       queryWindowImpl = async (req: Record<string, unknown>, subject = WINDOW_SUBJECT) => {
+        const limitMs = subject === RECORD_SUBJECT ? RECORD_TIMEOUT_MS : subject === WINDOW_SUBJECT ? WINDOW_TIMEOUT_MS : QUERY_TIMEOUT_MS;
         try {
-          const m = await queryNc.request(subject, new TextEncoder().encode(JSON.stringify(req)), { timeout: subject === RECORD_SUBJECT ? RECORD_TIMEOUT_MS : subject === WINDOW_SUBJECT ? WINDOW_TIMEOUT_MS : QUERY_TIMEOUT_MS });
-          return JSON.parse(new TextDecoder().decode(m.data)) as unknown;
+          const m = await queryNc.request(subject, new TextEncoder().encode(JSON.stringify(req)), { timeout: limitMs });
+          const reply = JSON.parse(new TextDecoder().decode(m.data)) as unknown;
+          unsacAnswered = true;
+          return reply;
         } catch (e) {
           const msg = (e as Error).message ?? String(e);
+          // a query UNSaC did not answer in time is no missing UNSaC when UNSaC has answered on this connection before (QA review 0.3.1: a
+          // busy hub read as "not available on this broker"); it is told apart (timedOut). A timeout alone says nothing: this connection
+          // subscribes to every subject, so the broker never says "no responders" and a broker without UNSaC times out too
+          if (/timeout/i.test(msg)) return { unavailable: `no answer within ${Math.round(limitMs / 1000)} s`, ...(unsacAnswered ? { timedOut: true } : {}) };
           return { unavailable: /no responders|503/i.test(msg) ? `no responder on ${subject}` : msg };
         }
       };
@@ -371,6 +380,16 @@ export function createNatsConnector(options: { historyLimit?: number; windowLimi
           }
           return drained;
         };
+        // a filter with more than `limit` messages in one stream: read the newest share of it
+        const readNewestShare = async (st: (typeof kept)[number], seen: Set<string>): Promise<void> => {
+          // the smallest seq in [firstSeq, lastSeq + 1] from which at most `limit` messages lie under the filter (lastSeq + 1: none)
+          let lo = st.firstSeq, hi = st.lastSeq + 1;
+          while (lo < hi && Date.now() < end && !closed) {
+            const mid = lo + Math.floor((hi - lo) / 2);
+            if ((await from(st.name, mid)) <= limit) hi = mid; else lo = mid + 1;
+          }
+          await read(st.name, { filter_subjects: filter, deliver_policy: DeliverPolicy.StartSequence, opt_start_seq: hi }, seen);
+        };
         let subjects = 0, got = 0, complete = true;
         for (const st of kept) {
           if (closed) return undefined;
@@ -384,15 +403,7 @@ export function createNatsConnector(options: { historyLimit?: number; windowLimi
             // F14: a time window — read from its start, forward, at most the limit
             if (ro.from !== undefined) complete = (await read(st.name, { filter_subjects: filter, deliver_policy: DeliverPolicy.StartTime, opt_start_time: new Date(ro.from).toISOString() }, seen)) && complete;
             else if (n <= limit) await read(st.name, { filter_subjects: filter, deliver_policy: DeliverPolicy.LastPerSubject }, seen);
-            else {
-              // the smallest seq in [firstSeq, lastSeq + 1] from which at most `limit` messages lie under the filter (lastSeq + 1: none)
-              let lo = st.firstSeq, hi = st.lastSeq + 1;
-              while (lo < hi && Date.now() < end && !closed) {
-                const mid = lo + Math.floor((hi - lo) / 2);
-                if ((await from(st.name, mid)) <= limit) hi = mid; else lo = mid + 1;
-              }
-              await read(st.name, { filter_subjects: filter, deliver_policy: DeliverPolicy.StartSequence, opt_start_seq: hi }, seen);
-            }
+            else await readNewestShare(st, seen);
           } catch { complete = false; /* not readable: what came stays counted */ }
           got += seen.size;
         }

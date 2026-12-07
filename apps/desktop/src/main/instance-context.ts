@@ -63,6 +63,11 @@ function chainOf(model: Model, start: Profile | undefined): Profile[] {
   return out;
 }
 
+/**
+ * Collects the limits, recipes and work records for one instance from the loaded model. The site name is needed because
+ * instances, recipes and work records live under one site's folder. Returns undefined when the site or the instance is not
+ * in the model, so the view can leave the cards out.
+ */
 export function instanceContext(model: Model, siteName: string, id: string): InstanceContext | undefined {
   const site = model.sites.find((s) => s.name === siteName);
   const inst = site?.instances.find((i) => i.id === id);
@@ -73,7 +78,8 @@ export function instanceContext(model: Model, siteName: string, id: string): Ins
   const names = new Set([id, ...(str(inst['code']) ? [str(inst['code'])!] : [])]);
   const under = (dir: string) => site.files.filter((f) => f.path.startsWith(`sites/${siteName}/${dir}/`));
 
-  // the settings file of this instance (owner Maintenance): only the limits where the machine differs from its class
+  // the instance's settings file (owner Maintenance) holds the machine's own limit values; they override the class defaults,
+  // and every class setting is still listed (marked 'own' or 'class')
   const sf = under('settings').find((f) => names.has(str(f.json['instanceRef']) ?? ''));
   const own = sf && isObj(sf.json['values']) ? sf.json['values'] as JsonObject : {};
   const tol = sf && isObj(sf.json['toleranceSource']) ? sf.json['toleranceSource'] as JsonObject : {};

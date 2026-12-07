@@ -5,7 +5,8 @@ import type { InstanceContext, LimitRow, RecipeRow, WorkRecordRow } from '../mai
 import { esc, own } from './panels.ts';
 
 // UN/ECE Recommendation 20 codes as the model files of osf-schemas use them (profiles under standard/profiles, recipes under
-// sites/werk1/recipes, checked 27.11.2026): only these are mapped; any other code is shown as it is, so nothing is guessed.
+// sites/werk1/recipes). Only the codes those files use are mapped; an unknown code is shown unchanged, so no unit is ever guessed.
+// Add a code here when a model file starts using it.
 const UNITS: Readonly<Record<string, string>> = {
   BAR: 'bar', C16: 'mm/s', C62: 'pcs', CEL: '°C', CMQ: 'cm³', DAY: 'd', GRM: 'g', H81: 'mm/min', HUR: 'h', KGM: 'kg',
   KWH: 'kWh', KWT: 'kW', L2: 'l/min', MIN: 'min', MMT: 'mm', NU: 'N·m', P1: '%', RPM: 'rpm', SEC: 's',
@@ -39,6 +40,8 @@ function limitRow(r: LimitRow, withTol: boolean): string {
     + `<td class="lvl">${esc(r.severity ?? '')}</td>${withTol ? `<td class="lvl">${esc(r.toleranceSource ?? '')}</td>` : ''}</tr>`;
 }
 
+/** The "Machine limits" card: one row per limit, marked own or class default, because a person must see where a band comes from.
+ *  "resource context" names the layer of the model the limits belong to (the machine as a resource, its settings file). */
 export function limitsHtml(c: InstanceContext): string {
   const s = c.settings;
   const cls = c.className ?? c.classId ?? 'its class';
@@ -61,6 +64,8 @@ function recipeRow(r: RecipeRow, cls: string): string {
     + `<td class="lvl">${r.scope === 'machine' ? 'this machine' : `every ${esc(cls)}`}</td><td class="nw">${state}</td></tr>`;
 }
 
+/** The "Recipes that can bind here" card: the recipes of the site whose match.equipmentClass fits this machine, parked ones marked,
+ *  because a person must see which recipe may run here. "process context" names the layer of the model the recipes belong to. */
 export function recipesHtml(c: InstanceContext): string {
   const cls = c.className ?? c.classId ?? 'machine of its class';
   const parked = c.recipes.filter((r) => r.parked).length;
@@ -79,6 +84,8 @@ function howText(w: WorkRecordRow): string {
   return `reaches it through ${(w.via ?? []).map((v) => `<span class="reltag">${esc(v)}</span>`).join('')}`;
 }
 
+/** The "Use Cases" card: the work record specifications that touch this instance and how each reaches it (anchor, names or a
+ *  relation), because a person must see why a specification is listed for this machine. */
 export function workRecordsHtml(c: InstanceContext): string {
   const head = `<h2>Use Cases <span class="lvl">work record specifications that touch this instance (by its class, ${esc(c.classId ?? '')}, or Machine)</span></h2>`;
   const rows = c.workRecords.map((w) => `<li><b class="mono">${esc(w.id)}</b>${w.version ? ` <span class="lvl">${esc(w.version)}</span>` : ''} · ${howText(w)}`

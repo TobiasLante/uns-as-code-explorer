@@ -66,8 +66,8 @@ export interface Session {
   topics(): TopicState[];
   /** the number of topics, without building the list */
   topicCount(): number;
-  /** 0.3.0 (QA journey on rc3): the topics the model resolves to one instance (its signals, rules, KPIs), by name — looked up, not found
-   *  by going over every topic (the demo hub ~285 k) */
+  /** The topics that resolve to one instance (its signals, rules, KPIs), sorted by topic name, from a lookup rather than a scan of
+   *  all topics. Optional: callers fall back to topics() when a session does not provide it. */
   topicsOf?(instanceId: string): TopicState[];
   quality(topic: string, now: number): QualityReport | undefined;
   /** undefined until a model is set */
