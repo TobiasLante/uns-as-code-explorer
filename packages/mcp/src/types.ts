@@ -180,10 +180,14 @@ export interface FillPort {
 /** the record tools that fill first, with their arguments */
 export type FillTool = 'orderContext' | 'follow' | 'joinedRecords';
 
+/** The contract of the UNS-as-Code MCP server: every question the model can answer, as a method.
+ *  Each method returns an Answer whose claims say what they rest on (a file, a relation, a basis);
+ *  what the model cannot answer is an unknown with its reason — never a guess. */
 export interface UnsContext {
   resolveName(name: string): Answer<ResolvedName>;
-  /** 0.3.0 (rc4 freeze): the element_id a name resolves to, as resolveName's result gives it — a lookup in the model's name table, no answer
-   *  and no explanation made; for checks that ask it for every value of thousands of records (the answer check, the linked exports) */
+  /** Returns the element_id a name resolves to (the same value as resolveName's result), or undefined. It is a lookup in the model's name
+   *  table and builds no answer or explanation, so it is cheap enough for checks that run on every value of thousands of records
+   *  (the answer check, the linked exports). */
   elementOf(name: string): string | undefined;
   getElement(nameOrElementId: string): Answer<Element>;
   joinedRecords(nameOrElementId: string, opts?: { from?: number; to?: number; profileId?: string; limit?: number }): Answer<JoinedRecords>;

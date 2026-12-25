@@ -21,7 +21,7 @@ import { join } from 'node:path';
 import type { Connector } from '@uns-explorer/connector-api';
 import { jsonDecoder } from '@uns-explorer/decoder-json';
 import { openRepo, loadModel } from '@uns-explorer/model-git';
-import type { Model } from '@uns-explorer/model-git';
+import type { JsonObject, Model } from '@uns-explorer/model-git';
 import { createSession } from '@uns-explorer/session';
 import { createUnsContext } from '../src/index.ts';
 import type { ModelRef } from '../src/types.ts';
@@ -120,7 +120,7 @@ test('N1 a name only in a display name: unresolved, the candidate named', () => 
 test('R1 one recipe per operation: the operation decides, and without it the operations are named', () => {
   const site = model.sites.find((s) => s.name === 'werk1')!;
   const rec = site.files.find((f) => typeof f.json['recipeId'] === 'string' && typeof (f.json['match'] as Record<string, unknown> | undefined)?.['article'] === 'string')!;
-  const m = rec.json['match'] as Record<string, unknown>;
+  const m = rec.json['match'] as JsonObject;
   const article = String(m['article']);
   const saved = { match: { ...m } };
   const twin = { ...rec, path: rec.path.replace(/\.json$/, '-op20.json'), json: { ...rec.json, recipeId: `${String(rec.json['recipeId'])}-op20`, match: { ...m, operation: '20' } } };

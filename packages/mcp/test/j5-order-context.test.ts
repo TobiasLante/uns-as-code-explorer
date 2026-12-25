@@ -75,7 +75,7 @@ test('O3 material lots: 674, all for step .1190, a plan link', () => {
   const a = createUnsContext(s, REF).orderContext!(O);
   const r = a.result as unknown as OC;
   // SPEC CHANGE (opt-b3, 20.11.2026; owner: „die Liste ausgeben, nicht nur die Anzahl“ — MCP F17): the lots' keys too
-  const { ids, more, ...ml } = r.materialLots as { ids: string[]; more?: number };
+  const { ids, more, ...ml } = r.materialLots as typeof r.materialLots & { ids: string[]; more?: number };
   assert.deepEqual(ml, { count: 674, byJobOrder: { [`${O}.1190`]: 674 } });
   assert.equal(ids.length + (more ?? 0), 674);
   assert.ok(a.claims.some((c) => c.relation === 'JobOrder REQUIRES_MATERIAL MaterialLot' && c.stage === 'plan'));
@@ -87,7 +87,7 @@ test('O4 inspection lots: no model relation → unknown with reason; the order_r
   assert.equal(r.inspectionLots.related, 0);
   // SPEC CHANGE (opt-b3, 20.11.2026; owner: „trotzdem über den Wert abgleichen, das als solches kennzeichnen und die Liste ausgeben, nicht nur
   // die Anzahl“ — MCP F16): byValue also carries the keys (at most 500, the rest counted)
-  const { ids, more, ...bv } = r.inspectionLots.byValue as { ids: string[]; more?: number };
+  const { ids, more, ...bv } = r.inspectionLots.byValue as NonNullable<typeof r.inspectionLots.byValue> & { ids: string[]; more?: number };
   assert.deepEqual(bv, { field: 'order_ref', count: 1919, values: { decision: { ACCEPT: 1629, REJECT: 98, REWORK: 192 }, state: { DECIDED: 1919 } } });
   assert.equal(ids.length + (more ?? 0), 1919);
   assert.ok(a.unknown.some((u) => /inspection/i.test(u.question) && /no model relation|not related/i.test(u.reason)), JSON.stringify(a.unknown));

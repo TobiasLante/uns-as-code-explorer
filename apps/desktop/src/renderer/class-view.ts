@@ -3,6 +3,8 @@
 // comes from the class's own file; nothing is derived by the Explorer.
 import { esc } from './panels.ts';
 
+/** what the class file says about one property, shown next to it in the class view: its data type, its role, the B2MML path it maps to
+ *  and whether the file marks it as not part of ISA-95; a field is left out when the file does not state it, so nothing is guessed */
 export interface PropDetail { type?: string; role?: string; b2mml?: string; notInIsa95?: boolean }
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);

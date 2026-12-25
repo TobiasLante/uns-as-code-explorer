@@ -5,9 +5,9 @@ import { checkServerIdentity } from 'node:tls';
 // TIMEOUT after 5 s; v3 gives the server's text at once. TCP over @nats-io/transport-node, ws:// and wss:// over the WebSocket of
 // @nats-io/nats-core (Electron's main process and the tablet's WebView both have one)
 import { connect } from '@nats-io/transport-node';
-import { credsAuthenticator, jwtAuthenticator, nanos, wsconnect } from '@nats-io/nats-core';
+import { credsAuthenticator, jwtAuthenticator, nanos, PermissionViolationError, wsconnect } from '@nats-io/nats-core';
 import type { ConnectionOptions, NatsConnection, Subscription } from '@nats-io/nats-core';
-import { AckPolicy, DeliverPolicy, jetstream, jetstreamManager } from '@nats-io/jetstream';
+import { AckPolicy, DeliverPolicy, jetstream, JetStreamApiError, jetstreamManager } from '@nats-io/jetstream';
 import type { JetStreamManager, JsMsg, MsgRequest, StoredMsg } from '@nats-io/jetstream';
 import type { Message } from '@uns-explorer/core';
 import { ConnectError, isSafeSubject } from '@uns-explorer/connector-api';
@@ -91,6 +91,17 @@ export const READ_LAST_MAX = 25;
 // (state done, what it did not finish noted in partial), and while it runs at most this many live subjects are held (their last message)
 export const SCAN_MS = 5 * 60 * 1000;
 export const HELD_MAX = 50000;
+/** how often the scan asks for the stream list before it goes on without one, and the pause before the second try (doubled each time).
+ *  Few tries: the live values are held until the scan is done */
+export const LIST_TRIES = 3;
+export const LIST_RETRY_MS = 1000;
+// a refusal the broker would repeat: a missing permission, or an error reply other than "unavailable for the moment" (503, the status an
+// account without JetStream gets too). Everything else (a cut connection, no answer in time) says nothing about the streams
+const NO_JETSTREAM_FOR_ACCOUNT = 10039;
+const refusedForGood = (e: unknown): boolean => {
+  for (let x: unknown = e, i = 0; x instanceof Error && i < 8; x = (x as { cause?: unknown }).cause, i++) if (x instanceof PermissionViolationError || (x instanceof JetStreamApiError && (x.status !== 503 || x.code === NO_JETSTREAM_FOR_ACCOUNT))) return true;
+  return false;
+};
 
 // 0.2.0 L1 (owner 28.10.2026): the hub cut the Explorer as a slow consumer — a long run of messages handled in microtasks never let the
 // socket be read. Every this many messages the connector gives the event loop a turn, so nats.js keeps reading while the renderer is busy.
@@ -103,20 +114,54 @@ export const READ_NEWEST_MS = 60 * 1000;
  *  night shift cut after 1,037 of its 10,719 confirmations): a time window is read to its end, bounded by its size (the window limit), not
  *  by the newest-read time; this only stops a broker that does not answer */
 export const READ_WINDOW_MS = 10 * 60 * 1000;
+/** how often a window's read is taken up again after the broker did not answer in time, without having come further */
+const WINDOW_TRIES = 4;
 const breathe = () => new Promise<void>((r) => setImmediate(r));
 
 // 0.2.1 UX-WS1 (owner 28.10.2026: the public demo broker wss://nats-demo.uns-as-code.com sits behind Cloudflare, only a websocket gets
 // through): ws:// and wss:// go over a WebSocket — the TCP client turned them into a TCP dial to 4222
 const isWebsocket = (u: string) => /^wss?:\/\//i.test(u.trim());
-const dial = (o: ConnectionOptions, ws: boolean): Promise<NatsConnection> => (ws ? wsconnect(o) : connect(o));
+const open = (o: ConnectionOptions, ws: boolean): Promise<NatsConnection> => (ws ? wsconnect(o) : connect(o));
+// the handshake ended by the other side: the system's reset, a write into the closed socket, or a close without a reason
+const cutOff = (e: unknown): boolean => {
+  for (let x: unknown = e, i = 0; x instanceof Error && i < 8; x = (x as { cause?: unknown }).cause, i++) if (/^(?:ECONNRESET|EPIPE)$/.test(String((x as { code?: unknown }).code)) || x.message === 'connection closed') return true;
+  return false;
+};
+// one address may answer for a name with several (localhost: ::1 and 127.0.0.1); more tries than addresses would wait for nothing
+const ASK_AGAIN_DIALS = 4;
+/** the user an access key (a bearer JWT) was made for. Its answers come in under this name, so a broker can let each key read its own only */
+const userOfKey = (key: string): string | undefined => {
+  try {
+    const { sub } = JSON.parse(atob((key.split('.')[1] ?? '').replace(/-/g, '+').replace(/_/g, '/'))) as { sub?: unknown };
+    return typeof sub === 'string' && /^U[A-Z2-7]{55}$/.test(sub) ? sub : undefined;
+  } catch { return undefined; }
+};
+/** opens a connection. A server that refuses a login writes its reason (-ERR) and closes; when the close reaches this side as a reset,
+ *  nats.js reports the reset alone and the reason ("maximum account active connections exceeded") is lost. A handshake that was cut off is
+ *  therefore dialed once more with nats.js's hook for a failed first dial, which runs on its protocol handler: there the server's text is
+ *  still held. The second dial's connection is used when it opens. */
+async function dial(o: ConnectionOptions, ws: boolean): Promise<NatsConnection> {
+  try { return await open(o, ws); } catch (e) {
+    if (!cutOff(e)) throw e;
+    let refusal: Error | undefined;
+    const waitOnFirstConnect = function (this: { lastError?: Error } | undefined, failed?: { attempts?: number }): boolean {
+      refusal = this?.lastError;
+      return refusal === undefined && (failed?.attempts ?? ASK_AGAIN_DIALS) < ASK_AGAIN_DIALS;
+    };
+    // no pause between the addresses of this one more dial; an opened connection reconnects with the caller's pauses
+    let opened = false;
+    const reconnectDelayHandler = (): number => (opened ? o.reconnectDelayHandler?.() ?? RECONNECT_MS : 0);
+    try { const nc = await open({ ...o, reconnectDelayHandler, waitOnFirstConnect } as ConnectionOptions, ws); opened = true; return nc; } catch { throw refusal ?? e; }
+  }
+}
 
 /** 0.2.21 F14 (owner 19.11.2026: „20.000 von 530.000 ist ja nix“): a time window is bounded by its time — read whole up to this safety cap */
 export const NATS_WINDOW_LIMIT = 200000;
 /** 0.2.23-rc1: a window read into a sink (`deliver`), not kept — a safety cap only */
 export const DELIVER_WINDOW_LIMIT = 5_000_000;
-/** 0.2.22 Q: the window query of UNSaC central (opt-81 0.7.7) — its subject and how long an answer may take. UNSaC 0.8.1 M2: its scan has a
- *  budget of 60 s by default, up to 120 s on request (before: a fixed 20 s, QA nightly 26.11.2026: a 3-day 8D window came back with half the
- *  confirmations) — the Explorer waits longer than the longest budget, as for the work record */
+/** the window query of UNSaC central — its subject and how long an answer may take. UNSaC's scan has a budget of 60 s by default, up to
+ *  120 s on request; a fixed shorter wait returned long windows with only part of the confirmations. The Explorer therefore waits longer
+ *  than the longest budget, as for the work record */
 export const WINDOW_SUBJECT = 'unsac.query.window';
 export const WINDOW_TIMEOUT_MS = 125000;
 /** the other UNSaC queries (signals, setpoints): how long an answer may take */
@@ -135,14 +180,14 @@ export const READ_LAST_PARALLEL = 32;
 
 /** the read-only NATS connector: connects with the listener's login, scans the streams, reads history and live values. The only
  *  messages it sends are requests on UNSaC's fixed query subjects (unsac.query.*) — it never publishes data and never writes a stream */
-export function createNatsConnector(options: { historyLimit?: number; windowLimit?: number; scanMs?: number; heldMax?: number; readNewestMs?: number; readWindowMs?: number; deliverLimit?: number; fullBackoffMs?: number } = {}): Connector {
+export function createNatsConnector(options: { historyLimit?: number; windowLimit?: number; scanMs?: number; listRetryMs?: number; heldMax?: number; readNewestMs?: number; readWindowMs?: number; deliverLimit?: number; fullBackoffMs?: number } = {}): Connector {
   let nc: NatsConnection | undefined;
   // the largest message the broker takes (its INFO), 256 KiB before the connection says (the demo broker's limit)
   const maxPayload = (): number => nc?.info?.max_payload ?? 262144;
   // 0.2.0 L1: the history (JetStream API + consumers) runs on its own connection — on the live one, `>` would get every reply and every
   // history message a second time (BUSINESS on the hub: one 18 MB subject list), and the broker cuts the live connection as slow
   let options_: ConnectionOptions | undefined;
-  let sub: Subscription | undefined;
+  const subs: Subscription[] = [];
   let url = '';
   let streams: StreamInfo[] = [];
   let partial: NonNullable<ConnectorInfo['partial']> = [];
@@ -198,6 +243,8 @@ export function createNatsConnector(options: { historyLimit?: number; windowLimi
       } else if (opts.accessKey !== undefined) {
         // 0.2.2 UX-AK1 (owner 28.10.2026: no file to carry to every machine): the access key is a bearer JWT — one line, no seed to sign with
         o.authenticator = jwtAuthenticator(opts.accessKey.trim());
+        const own = userOfKey(opts.accessKey.trim());
+        if (own !== undefined) o.inboxPrefix = `_INBOX.${own}`;
       }
       options_ = o;
       try {
@@ -238,9 +285,16 @@ export function createNatsConnector(options: { historyLimit?: number; windowLimi
       // oldest go first, the newest stay) — every message was held, a busy or hostile broker filled the memory. In the order of the
       // last message of each.
       let held: Map<string, { data: Uint8Array; at: number }> | undefined = history ? new Map() : undefined;
-      sub = nc.subscribe('>');
-      void (async () => {
-        let n = 0;
+      const conn = nc;
+      // a broker may keep the whole of its subjects from a visitor (other users' answers pass there): then the streams' subjects are read
+      let wholeRefused = false;
+      let n = 0;
+      const listen = (subject: string): void => {
+        const sub = conn.subscribe(subject);
+        subs.push(sub);
+        void take(sub).catch((e: unknown) => { if (subject === '>' && e instanceof PermissionViolationError) wholeRefused = true; });
+      };
+      const take = async (sub: Subscription): Promise<void> => {
         for await (const m of sub) {
           if (++n % BREATHE_EVERY === 0) await breathe();
           // a message with a reply subject is a delivery or a request meant for another client
@@ -252,7 +306,8 @@ export function createNatsConnector(options: { historyLimit?: number; windowLimi
             if (held.size > heldMax) held.delete(held.keys().next().value!);
           } else onMessage(toMessage(m.subject, own(m.data), Date.now()));
         }
-      })();
+      };
+      listen('>');
       await nc.flush();
       // 0.2.24: UNSaC's queries need no JetStream — set up before the history part, so a broker without it answers them too
       const queryNc = nc;
@@ -288,23 +343,36 @@ export function createNatsConnector(options: { historyLimit?: number; windowLimi
         hc = nc;
       }
       const kept: { name: string; messages: number; subjects: number; firstSeq: number; lastSeq: number; direct: boolean }[] = [];
-      try {
-        const jsm = await jetstreamManager(hc);
-        const list: StreamInfo[] = [];
-        for await (const si of jsm.streams.list()) {
-          if (late()) break;
-          // 0.2.7 UX-SC1: a stream named $… is the broker's own (the demo's MQTT sessions and retained values, $MQTT_*): not the UNS,
-          // and a listener may not read it — asking for it waited for an answer that never came (owner 29.10.2026: "4 minuten")
-          if (si.config.name.startsWith('$')) continue;
-          // F18: a stream that holds only the pointer index is read by readIndex, never scanned as topics
-          if ((si.config.subjects ?? []).length > 0 && (si.config.subjects ?? []).every((x) => x.startsWith(`${INDEX_ROOT}.`))) { indexStreams.push({ name: si.config.name, direct: si.config.allow_direct === true, pointers: si.state.num_subjects ?? si.state.messages }); continue; }
-          list.push({ name: si.config.name, subjects: [...(si.config.subjects ?? [])] });
-          kept.push({ name: si.config.name, messages: si.state.messages, subjects: si.state.num_subjects ?? 0, firstSeq: si.state.first_seq, lastSeq: si.state.last_seq, direct: si.config.allow_direct === true });
+      // a list that failed is no empty broker: taken as one, the scan was done at once with nothing read and the plant looked empty
+      for (let tries = 1; ; tries++) {
+        // a list that broke off between two pages starts again
+        kept.length = 0; indexStreams.length = 0;
+        try {
+          const jsm = await jetstreamManager(hc);
+          const list: StreamInfo[] = [];
+          for await (const si of jsm.streams.list()) {
+            if (late()) break;
+            // 0.2.7 UX-SC1: a stream named $… is the broker's own (the demo's MQTT sessions and retained values, $MQTT_*): not the UNS,
+            // and a listener may not read it — asking for it waited for an answer that never came (owner 29.10.2026: "4 minuten")
+            if (si.config.name.startsWith('$')) continue;
+            // F18: a stream that holds only the pointer index is read by readIndex, never scanned as topics
+            if ((si.config.subjects ?? []).length > 0 && (si.config.subjects ?? []).every((x) => x.startsWith(`${INDEX_ROOT}.`))) { indexStreams.push({ name: si.config.name, direct: si.config.allow_direct === true, pointers: si.state.num_subjects ?? si.state.messages }); continue; }
+            list.push({ name: si.config.name, subjects: [...(si.config.subjects ?? [])] });
+            kept.push({ name: si.config.name, messages: si.state.messages, subjects: si.state.num_subjects ?? 0, firstSeq: si.state.first_seq, lastSeq: si.state.last_seq, direct: si.config.allow_direct === true });
+          }
+          streams = list;
+          break;
+        } catch (e) {
+          streams = [];
+          if (closed || tries >= LIST_TRIES || refusedForGood(e) || late()) break;
         }
-        streams = list;
-      } catch {
-        streams = [];
+        await new Promise<void>((r) => setTimeout(r, (options.listRetryMs ?? LIST_RETRY_MS) * 2 ** (tries - 1)));
+        if (closed) break;
+        if (hc !== nc && hc.isClosed()) {
+          try { hc = await dial({ ...options_, reconnect: false, name: 'uns-explorer history' }, ws); } catch { hc = nc; }
+        }
       }
+      if (wholeRefused && !closed) for (const subject of new Set(streams.flatMap((st) => st.subjects))) listen(subject);
       // UX-F2 (0.2.14, owner 11.11.2026: Follow loads a target it misses): a record by id, as soon as the streams are known (also during
       // the scan) — the subjects of the filter from the stream info, then the last message of each by direct get (the listener's right;
       // a stream without direct get: the stream's message get). ~40 ms each on the demo broker, a miss too: no consumer, no waiting.
@@ -360,7 +428,7 @@ export function createNatsConnector(options: { historyLimit?: number; windowLimi
         };
         // hand on what a reader delivers, up to max messages, not past the deadline; the reader is removed after use
         // 0.2.22 D: true when the reader got to the end (nothing pending), false when the limit, the deadline or a close stopped it
-        const read = async (name: string, opts: Parameters<typeof ljs.consumers.get>[1], seen: Set<string>): Promise<boolean> => {
+        const read = async (name: string, opts: Parameters<typeof ljs.consumers.get>[1], seen: Set<string>, place: { seq: number } = { seq: 0 }): Promise<boolean> => {
           const c = await ljs.consumers.get(name, opts);
           const it = await c.consume();
           const stop = setTimeout(() => { void it.close().catch(() => undefined); }, Math.max(0, end - Date.now()));
@@ -368,6 +436,7 @@ export function createNatsConnector(options: { historyLimit?: number; windowLimi
           try {
             for await (const m of it as AsyncIterable<JsMsg>) {
               if (++n % BREATHE_EVERY === 0) await breathe();
+              place.seq = m.seq;
               const storedAt = Date.parse(m.headers?.get('Uns-Stored-At') ?? '');
               if (!skipped(m.subject)) { (ro.deliver ?? onMessage)({ topic: m.subject, payload: own(m.data), receivedAt: Number.isNaN(storedAt) ? msOf(m.info.timestampNanos) : storedAt, meta: { stream: name, history: 'true' } }); seen.add(m.subject); }
               if (m.info.pending === 0) { drained = true; break; }
@@ -379,6 +448,26 @@ export function createNatsConnector(options: { historyLimit?: number; windowLimi
             await c.delete().catch(() => false);
           }
           return drained;
+        };
+        // a time window, read from its start. A broker with a busy disk answers one request late now and then (QA journey v0.3.5: the report's
+        // period came with 0 records after one 5 s timeout): the read goes on after the last message it got, a few times, inside the window's
+        // time. How much there is to read comes with the reader's creation — an empty window needs no waiting for a message
+        const readFromTime = async (name: string, start: number, seen: Set<string>): Promise<boolean> => {
+          const place = { seq: 0 };
+          for (let attempt = 1; ; attempt++) {
+            const begin = place.seq > 0 ? { deliver_policy: DeliverPolicy.StartSequence, opt_start_seq: place.seq + 1 } : { deliver_policy: DeliverPolicy.StartTime, opt_start_time: new Date(start).toISOString() };
+            const before = place.seq;
+            try {
+              const probe = await jsm.consumers.add(name, { filter_subject: filter, ...begin, ack_policy: AckPolicy.None, mem_storage: true, inactive_threshold: nanos(30000) });
+              await jsm.consumers.delete(name, probe.name).catch(() => false);
+              if (probe.num_pending === 0) return true;
+              return await read(name, { filter_subjects: filter, ...begin }, seen, place);
+            } catch (e) {
+              if (place.seq > before) attempt = 0;   // it moved on: the tries count anew
+              if (attempt >= WINDOW_TRIES || Date.now() >= end || closed) throw e;
+              await new Promise((r) => setTimeout(r, 500 * attempt));
+            }
+          }
         };
         // a filter with more than `limit` messages in one stream: read the newest share of it
         const readNewestShare = async (st: (typeof kept)[number], seen: Set<string>): Promise<void> => {
@@ -397,15 +486,15 @@ export function createNatsConnector(options: { historyLimit?: number; windowLimi
           if (st.messages === 0 || !streams.find((x) => x.name === st.name)?.subjects.some((f) => filtersOverlap(f, filter))) continue;
           const seen = new Set<string>();
           try {
+            // F14: a time window — read from its start, forward, at most the limit
+            if (ro.from !== undefined) { try { complete = (await readFromTime(st.name, ro.from, seen)) && complete; } finally { subjects += seen.size; got += seen.size; } continue; }
             const n = await countFrom(st.name, filter, ljs);
             if (n === 0) continue;
             subjects += n;
-            // F14: a time window — read from its start, forward, at most the limit
-            if (ro.from !== undefined) complete = (await read(st.name, { filter_subjects: filter, deliver_policy: DeliverPolicy.StartTime, opt_start_time: new Date(ro.from).toISOString() }, seen)) && complete;
-            else if (n <= limit) await read(st.name, { filter_subjects: filter, deliver_policy: DeliverPolicy.LastPerSubject }, seen);
+            if (n <= limit) await read(st.name, { filter_subjects: filter, deliver_policy: DeliverPolicy.LastPerSubject }, seen);
             else await readNewestShare(st, seen);
           } catch { complete = false; /* not readable: what came stays counted */ }
-          got += seen.size;
+          if (ro.from === undefined) got += seen.size;
         }
         return closed ? undefined : { subjects, read: got, ...(ro.from !== undefined ? { complete } : {}) };
       };
@@ -637,7 +726,7 @@ export function createNatsConnector(options: { historyLimit?: number; windowLimi
       if (closed) return;
       closed = true;
       link = { state: 'closed' };
-      sub?.unsubscribe();
+      for (const s of subs) s.unsubscribe();
       if (nc !== undefined) await nc.close();
     },
   };

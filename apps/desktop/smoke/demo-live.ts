@@ -2,7 +2,7 @@
 // The demo as a visitor meets it, through the app's own handlers: one activation at the issuer, the 2-hour key on the demo broker, data
 // flowing, the plant model over the broker, a window query. The code is read from a file and never printed; the key is never printed.
 //   CODE_FILE=<file> [OUT=<dir>] node --import tsx smoke/demo-live.ts        → result.json in OUT; exit 1 when a check failed
-//   D1 keys.uns-as-code.com issues a 2-hour key (edition special) and names the demo's end (demoUntil, a day at least 7 days ahead)
+//   D1 keys.uns-as-code.com issues a 2-hour key (edition special) and names the demo's end (demoUntil: a day at least 7 days ahead, or the confirmed end, not yet past)
 //   D2 the second issuer (nats-demo.uns-as-code.com/v1/activate) answers (a request without a code: 400 — no activation spent)
 //   D3 the key connects to wss://nats-demo.uns-as-code.com
 //   D4 the broker carries the plant (>= 1000 topics after the scan) and live data arrive (messages grow after the scan)
@@ -27,6 +27,14 @@ const check = (id: string, ok: boolean, detail: unknown) => { checks.push({ id, 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const claims = (k: string) => JSON.parse(Buffer.from(k.split('.')[1]!, 'base64url').toString()) as { exp?: number; nats?: { tags?: string[] } };
 
+// Limits of the checks below, in the units named here:
+//   key lifetime: the issuer gives 120 minutes; 110..125 allows for clock drift and the time the request took.
+//   demo end: demoUntil must be at least 7 days ahead, so a visitor does not meet a demo that is about to end.
+//   topics: the demo plant carries well over 1000 topics once the scan is done.
+//   scan wait: up to 120 polls, one per second; live data wait: 30 s between the two status reads.
+//   window: the last hour (3600e3 ms); a day is 86400e3 ms.
+//   h = the app's handlers; st/st2 = status after / 30 s after the scan; m0 = message count after the scan;
+//   o = the opened model; w = the window query result.
 let key = '';
 try {
   const r = await fetch(ISSUER, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, install: randomUUID(), app: 'qa-demo-live', os: 'linux' }), signal: AbortSignal.timeout(15000) });
@@ -34,8 +42,10 @@ try {
   key = typeof j.key === 'string' ? j.key : '';
   const c = key ? claims(key) : {};
   const min = c.exp ? Math.round((c.exp * 1000 - Date.now()) / 60000) : -1;
+  // the end the owner confirmed on 2026-12-24: up to that day its nearness is no fault, after it the check is red
+  const confirmedEnd = j.demoUntil === '2026-12-31' && Date.now() < Date.parse('2027-01-01T00:00:00+01:00');
   const ahead = j.demoUntil ? (Date.parse(j.demoUntil) - Date.now()) / 86400e3 : -1;
-  check('D1 issuer gives a 2-hour key and the demo end', r.status === 200 && min >= 110 && min <= 125 && (c.nats?.tags ?? []).includes('edition:special') && ahead >= 7, { status: r.status, keyMinutes: min, demoUntil: j.demoUntil ?? null });
+  check('D1 issuer gives a 2-hour key and the demo end', r.status === 200 && min >= 110 && min <= 125 && (c.nats?.tags ?? []).includes('edition:special') && (ahead >= 7 || confirmedEnd), { status: r.status, keyMinutes: min, demoUntil: j.demoUntil ?? null });
 } catch (e) { check('D1 issuer gives a 2-hour key and the demo end', false, (e as Error).message); }
 try {
   const r = await fetch(ISSUER2, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ install: randomUUID() }), signal: AbortSignal.timeout(15000) });

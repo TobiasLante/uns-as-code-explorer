@@ -1,8 +1,6 @@
-// Answer-check probe (0.3.0, QA journey on v0.3.0-rc4: the main process froze 23,975 ms right when question 6 — "Machine rockwell-01 has
-// stopped (status IDLE). Diagnose it" — ended; its work record had 7,577 entries): the check that runs in the main process once both
-// answers are done — claimCheck and factCheck against the work record, machines resolved by the MCP context's resolve_name, exactly as
-// startRun does — on the live demo broker's model and the machine's real work record, with the longest stall of the event loop.
-// No scan, no browser, no Claude.
+// Measures how long the answer check (claimCheck, factCheck) blocks the main-process event loop for a large work record.
+// The check is slow when the record has thousands of entries, so the probe runs it on the live demo broker's real record
+// and reports the longest stall. No scan, no browser, no Claude.
 //   PROBE_PROFILE=<dir of a freeze-probe run: its 2-hour key> [PROBE_MACHINE=rockwell-01] node --import tsx smoke/answer-check-probe.ts
 //   (the key is never printed)
 import { readFileSync } from 'node:fs';

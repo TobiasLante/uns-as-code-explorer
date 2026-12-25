@@ -74,8 +74,9 @@ export function brokerRepo(ask: ModelAsk): ModelRepo {
   return {
     async tags() { return []; },
     async branch(name: string) { return name === BROKER_STATE ? head() : undefined; },
-    // a file of the state already read comes from memory: asking the UNSaC for its head first cost one broker round per click (0.3.0: the
-    // class's file tab); a new state is read when the model is opened again
+    // Serve files of an already loaded state from memory. Calling load() would first ask the UNS-as-Code
+    // service for its head, adding a broker round trip to every file read. The state is a snapshot: a newer
+    // one is only read when the model is opened again.
     async read(tag: string, path: string) { return tag === BROKER_STATE && state ? state.files.get(path) : (await load(tag)).get(path); },
     async list(tag: string, dir: string) {
       const prefix = dir.replace(/\/+$/, '') + '/';

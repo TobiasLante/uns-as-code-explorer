@@ -1,10 +1,5 @@
-// The main process's way out in a company network (owner 02.12.2026: "kann es sein, dass der port in firmennetzwerken gesperrt ist?" —
-// "jetzt", "bugfix"). The port is 443 everywhere; a company network adds a proxy (nothing goes out directly) and TLS inspection (its own
-// root certificate in the system store). Node's fetch, http(s) and WebSocket in the main process take neither on their own — the
-// activation, the update check and the demo broker's websocket failed before they reached us, so nobody saw it. A browser takes both
-// from the system; the main process now does the same: the system's certificate store is trusted next to Node's own list, and before
-// each outgoing connection the route the system gives that URL (Electron's session.resolveProxy: Windows settings, PAC, bypass list) is set
-// as Node's global proxy.
+// How the main process reaches the network in a company setting. Node ignores the system proxy and the system certificate store,
+// so we apply both, as a browser does.
 import { X509Certificate } from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
@@ -18,10 +13,12 @@ const tls24 = tls as Tls24;
 const http24 = http as Http24;
 
 /** Chromium's answer for a URL ("PROXY host:port; DIRECT", "HTTPS host:port", "SOCKS5 host:port", "DIRECT") → the proxy URL Node's own
- *  proxy support takes, or undefined for direct. Node does not speak SOCKS: such an entry is skipped, the next one of the list counts */
+ *  proxy support takes, or undefined for direct. Node does not speak SOCKS: such an entry is skipped, the next one of the list counts. A DIRECT entry ends the search */
 export function proxyUrlOf(answer: string): string | undefined {
   for (const entry of answer.split(';')) {
     const [kind, at] = entry.trim().split(/\s+/);
+    // DIRECT is Chromium's choice to go without a proxy: the entries after it are only fallbacks and must not win
+    if (kind === 'DIRECT') return undefined;
     if (at === undefined) continue;
     if (kind === 'PROXY') return `http://${at}`;
     if (kind === 'HTTPS') return `https://${at}`;
@@ -34,11 +31,14 @@ const LOOPBACK = ['localhost', '127.0.0.1', '::1'];
 // a raw TCP broker (nats://, mqtt://, kafka) cannot go through a web proxy — only http(s) and ws(s) are routed
 const WEB = new Map([['https:', 'https:'], ['http:', 'http:'], ['wss:', 'https:'], ['ws:', 'http:']]);
 
+// a PAC script or proxy auto-detection that hangs never settles; every connection waits for the route first, before its own timeout starts
+const RESOLVE_TIMEOUT_MS = 3000;
+
 /** before an outgoing connection: asks the system's route for that URL and sets it as Node's global proxy (fetch, http(s), WebSocket).
  *  Node has one global proxy: the last proxy the system named carries every host it does not send direct; the hosts it sends direct go
  *  into NO_PROXY and stay there until the system routes them through a proxy again. With no proxy anywhere nothing is set */
 export type NetRoute = ((url: string) => Promise<void>) & { /** the proxy Node's global route gives this host now (undefined: direct) */ proxyFor(host: string): string | undefined };
-export function createNetRoute(resolve: (url: string) => Promise<string>, apply: (env: Record<string, string>) => void = (e) => http24.setGlobalProxyFromEnv(e)): NetRoute {
+export function createNetRoute(resolve: (url: string) => Promise<string>, apply: (env: Record<string, string>) => void = (e) => http24.setGlobalProxyFromEnv(e), timeoutMs = RESOLVE_TIMEOUT_MS): NetRoute {
   let proxy: string | undefined;
   const direct = new Set<string>();
   const route = async (url: string) => {
@@ -47,7 +47,10 @@ export function createNetRoute(resolve: (url: string) => Promise<string>, apply:
     const scheme = WEB.get(u.protocol);
     if (scheme === undefined) return;
     let answer: string;
-    try { answer = await resolve(`${scheme}//${u.host}/`); } catch { return; }
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      answer = await Promise.race([resolve(`${scheme}//${u.host}/`), new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error('the proxy resolution timed out')), timeoutMs); })]);
+    } catch { return; } finally { clearTimeout(timer); }
     const p = proxyUrlOf(answer);
     const host = u.hostname.replace(/^\[|\]$/g, '');
     if (p === undefined) direct.add(host); else { proxy = p; direct.delete(host); }
@@ -82,10 +85,10 @@ export function caOfChain(chain: readonly string[]): string[] {
   return chain.slice(1).filter((p) => p.includes('BEGIN CERTIFICATE'));
 }
 
-/** 0.3.1 update (owner's laptop: the activation over net.fetch went through, the demo broker's websocket over Node did not — "connection
- *  closed"): Node trusts for a host what the browser trusted for it. Before a connection, the host is asked once over the browser's
- *  network stack (`probe`, Electron's net.fetch); the chain Chromium validated with net::OK for it (`chainOf`, from the session's
- *  certificate verify proc) is added to Node's CA list (`trust`). Only what Chromium itself accepted is added, never a chain it refused */
+/** Node does not trust the company root that the browser trusts, so for each host we add the chain Chromium validated with net::OK.
+ *  A chain Chromium refused is never added. Before a connection, the host is asked once over the browser's network stack (`probe`,
+ *  Electron's net.fetch); the chain Chromium validated for it (`chainOf`, from the session's certificate verify proc) is added to
+ *  Node's CA list (`trust`). */
 export function createBrowserTrust(probe: (url: string) => Promise<unknown>, chainOf: (host: string) => readonly string[] | undefined,
   trust: (pems: string[]) => number = (pems) => trustSystemCertificates(() => pems)): (url: string) => Promise<number> {
   const done = new Set<string>();
@@ -111,7 +114,7 @@ export type BrowserView = { leaf?: string; chain?: readonly string[] };
 const inTime = (c: X509Certificate, now: number): boolean => Date.parse(c.validFrom) <= now && now <= Date.parse(c.validTo);
 const SERVER_AUTH = '1.3.6.1.5.5.7.3.1';
 
-/** 0.3.2 — does the browser's view of a host vouch for this server certificate (DER)? It must be valid now and for this host, and either
+/** Does the browser's view of a host vouch for this server certificate (DER)? It must be valid now and for this host, and either
  *  be the very certificate Chromium validated, or be signed by the issuing CA of the chain Chromium validated for this host (a TLS
  *  inspection hands out new certificates for a host over time — or one per node of its cluster — all from the same issuing CA). Nothing
  *  else: another CA's certificate, an expired one, one for another host */
@@ -133,7 +136,7 @@ export function browserVouches(host: string, der: Buffer, view: BrowserView | un
   }
 }
 
-/** 0.3.2 — a tunnel through an HTTP(S) proxy (CONNECT host:port): the socket on which the connection to the host is made */
+/** A tunnel through an HTTP(S) proxy (CONNECT host:port): the socket on which the connection to the host is made */
 export function tunnel(proxy: string, host: string, port: number, timeoutMs = 15000): Promise<net.Socket> {
   const p = new URL(proxy);
   const at = net.isIP(host) === 6 ? `[${host}]:${port}` : `${host}:${port}`;
@@ -161,14 +164,12 @@ export function tunnel(proxy: string, host: string, port: number, timeoutMs = 15
   });
 }
 
-/** 0.3.1 update 3 (owner's laptop: "connection closed (CERT_HAS_EXPIRED: certificate has expired)" for wss://nats-demo… while the
- *  browser on the same computer accepts the connection): the company's TLS inspection hands out a chain with an expired certificate in
- *  it; Chromium builds another, valid path through the Windows store, Node's TLS cannot. For the main process's own connections the
- *  browser's verdict decides: a connection Node's chain check refuses is taken only when the browser vouches for its server certificate
- *  (browserVouches). 0.3.2 (owner 03.12.2026: "wenn ich nach mehr als 2 stunden den Explorer aufrufe" — the reconnect after the 2-hour
- *  key, refused until a restart): when the view does not vouch, the browser is asked again (`ask`: Chromium looks at the host now) and
- *  its fresh view decides; and with a proxy the system names (`proxyFor`) the connection goes through it here — Node's own proxy
- *  dispatcher would check the chain alone. Anything else stays refused with Node's reason */
+/** The company's TLS inspection hands out a chain with an expired certificate in it; Chromium builds another, valid path through the
+ *  Windows store, Node's TLS cannot. For the main process's own connections the browser's verdict decides: a connection Node's chain
+ *  check refuses is taken only when the browser vouches for its server certificate (browserVouches). When the view does not vouch,
+ *  the browser is asked again (`ask`: Chromium looks at the host now) and its fresh view decides; and with a proxy the system names
+ *  (`proxyFor`) the connection goes through it here — Node's own proxy dispatcher would check the chain alone. Anything else stays
+ *  refused with Node's reason */
 export function browserVerdictConnector(viewOf: (host: string) => BrowserView | undefined,
   opts: { ask?: (host: string, port: number) => Promise<unknown>; proxyFor?: (host: string) => string | undefined } = {}): buildConnector.connector {
   const base = buildConnector({ rejectUnauthorized: false });
@@ -200,10 +201,10 @@ export function useBrowserVerdict(viewOf: (host: string) => BrowserView | undefi
   setGlobalDispatcher(new Agent({ connect: browserVerdictConnector(viewOf, opts) }));
 }
 
-/** 0.3.2 — the main process's way out as main.ts wires it: the system's route per URL (Node's http(s) agents take it as before) and the
+/** The main process's way out as main.ts wires it: the system's route per URL (Node's http(s) agents take it as before) and the
  *  global dispatcher of fetch and WebSocket that goes the same route and takes the browser's verdict. Node's setGlobalProxyFromEnv
- *  replaces the global dispatcher with its own proxy agent (0.3.1: from then on Node's chain check alone decided) — ours is set again
- *  right after it. `before` runs after the route for each URL (main.ts: the browser's CA chain into Node's list) */
+ *  replaces the global dispatcher with its own proxy agent — ours is set again right after it. `before` runs after the route for each
+ *  URL (main.ts: the browser's CA chain into Node's list) */
 export function wireMainNet(o: { resolve: (url: string) => Promise<string>; view: (host: string) => BrowserView | undefined;
   ask?: (host: string, port: number) => Promise<unknown>; before?: (url: string) => Promise<unknown>; setProxyEnv?: (env: Record<string, string>) => void }): (url: string) => Promise<void> {
   let install = (): void => {};

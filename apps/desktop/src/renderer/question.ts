@@ -1,6 +1,6 @@
-// 0.3.0 views C and E (approved canvas, boards C-map and E-flow): one question walked through the layers. A question is a work record
-// specification of the site; its classes light up as an orange path in view D, and the panel tells the path step by step in plain words,
-// as the specification states it. The step bar says where a person is: 1 a question · 2 all classes · 3 one class.
+// Shows one question (a work record specification) as a path through the layers: its classes are highlighted in the layer view and the
+// side panel explains the path step by step in plain words. A three-step bar (1 a question · 2 all classes · 3 one class) tells the user
+// where they are in that flow.
 import type { ModelMap } from '@uns-explorer/ontology';
 import { esc } from './panels.ts';
 import { shortName } from './layers.ts';

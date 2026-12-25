@@ -4,6 +4,7 @@ import { statusText } from './status-line.ts';
 import type { ConnectRequest, ExplorerApi, McpTool, OrderRow, DecisionRow } from '../main/api.ts';
 import type { PublicConnect } from '../main/settings-types.ts';
 import { clearTransportWarning, hostOf, httpsOrigin, sameBroker } from '../main/url-policy.ts';
+import { UPDATE_EVERY_MS } from '../main/update.ts';
 import type { FollowStep } from '@uns-explorer/views';
 import type { Explanation } from '@uns-explorer/decisions';
 import type { TopicRow, SemanticRow } from '@uns-explorer/views';
@@ -1079,12 +1080,14 @@ $<HTMLFormElement>('connect').addEventListener('submit', async (e) => {
   void refresh();
 });
 $('disconnect').addEventListener('click', async () => { await api.disconnect(); expanded.clear(); $('connect-msg').textContent = ''; void refresh(); });
-// the last input comes back: the connect form as it was, and the model with its release (or branch) and site picked again
-void (async () => {
-  const saved = await api.settings();
-  hasActivation = saved.activation !== undefined;
-  // 0.2.0 C1: the saved connections fill the form by name
-  let conns = saved.connections ?? [];
+// the last input comes back: the connect form as it was, and the model with its release (or branch) and site picked again.
+// Split by task, each part a named function, so the start reads as a list of steps.
+type Saved = Awaited<ReturnType<typeof api.settings>>;
+// the saved connections, shared by the pick list, Save and Delete
+let conns: NonNullable<Saved['connections']> = [];
+/** the saved connections fill the form by name; Save and Delete keep the list and the form in step */
+function setupConnections(saved: Saved): void {
+  conns = saved.connections ?? [];
   const fillPick = () => { $('conn-pick').innerHTML = '<option value="">— none —</option>' + conns.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join(''); };
   const note = (t: string) => { $('conn-note').textContent = t; $('conn-note').classList.toggle('hidden', t === ''); };
   // finding 21: without a keychain nothing secret is stored — said once, above the forms
@@ -1117,8 +1120,10 @@ void (async () => {
     filledFrom = undefined; connectHints();
     note(`The stored password / access key${name ? ` of “${name}”` : ''} is not used any more — Save removes it from this computer.`);
   });
-  // 0.2.0 U1: a newer release on GitHub — a note with its page; "don't check again" switches the question off
-  // 0.2.24: asked at the start and again every 6 hours while the app runs (UPDATE_EVERY_MS in main/update.ts)
+}
+/** 0.2.0 U1: a newer release on GitHub — a note with its page; "don't check again" switches the question off */
+function setupUpdateCheck(): void {
+  // Check once at startup and then periodically, so an app that stays open for days still shows a new release.
   const askUpdate = () => void api.update().then((u) => {
     if (!u.available) return;
     const b = $('update');
@@ -1127,81 +1132,98 @@ void (async () => {
     $('upd-off').onclick = (e) => { e.preventDefault(); void api.setUpdateCheck(false); b.classList.add('hidden'); };
   });
   askUpdate();
-  setInterval(askUpdate, 6 * 3600 * 1000);
+  setInterval(askUpdate, UPDATE_EVERY_MS);
   $('use-activation').onclick = async () => {
     const r = await api.useDemoActivation();
     if (!r.ok) { $('connect-msg').textContent = r.message; return; }
     await api.disconnect();
     location.reload();
   };
-  // 0.2.21: a download with an activation asks once at the first start — then the page starts again with its key (connects by itself)
-  if (saved.activation?.needed === true) {
-    const a = $<HTMLDialogElement>('activate');
-    // activated before: the next 2-hour session — the e-mail field stays (owner 23.11. and 26.11.2026: the activation always offers it)
-    if (saved.activation.again === true) {
-      $('act-title').innerHTML = 'Start a <span>2-hour demo session</span>';
-      $('act-text').textContent = 'The Explorer connects to our simulated plant — the UNS-as-Code demo broker — for the next 2 hours. No account, no password; the e-mail is optional.';
-      $('act-go').textContent = 'Start';
-    }
-    const am = (t: string, err = true) => { $('act-msg').textContent = t; $('act-msg').className = `msg ${err ? 'err' : 'ok'}`; };
-    $('act-later').onclick = () => a.close();
-    $('act-go').onclick = async () => {
-      const email = ($('act-email') as HTMLInputElement).value.trim(), consent = ($('act-consent') as HTMLInputElement).checked;
-      if (email !== '' && !consent) { am('Tick the box to send your e-mail — or empty the field.'); return; }
-      ($('act-go') as HTMLButtonElement).disabled = true; am('activating …', false);
-      const r = await api.activate(email !== '' ? { email, consent } : {});
-      ($('act-go') as HTMLButtonElement).disabled = false;
-      if (!r.ok) { am(r.message); return; }
-      am('Activated — connecting …', false);
-      setTimeout(() => location.reload(), 600);
-    };
-    a.showModal();
+}
+/** 0.2.21: a download with an activation asks once at the first start — then the page starts again with its key (connects by itself) */
+function setupActivation(saved: Saved): void {
+  if (saved.activation?.needed !== true) return;
+  const a = $<HTMLDialogElement>('activate');
+  // activated before: the next 2-hour session — the e-mail field stays (owner 23.11. and 26.11.2026: the activation always offers it)
+  if (saved.activation.again === true) {
+    $('act-title').innerHTML = 'Start a <span>2-hour demo session</span>';
+    $('act-text').textContent = 'The Explorer connects to our simulated plant — the UNS-as-Code demo broker — for the next 2 hours. No account, no password; the e-mail is optional.';
+    $('act-go').textContent = 'Start';
   }
-  // 0.2.0 N1: what changed in this version, until "don't show again" is ticked for it
+  const am = (t: string, err = true) => { $('act-msg').textContent = t; $('act-msg').className = `msg ${err ? 'err' : 'ok'}`; };
+  $('act-later').onclick = () => a.close();
+  $('act-go').onclick = async () => {
+    const email = ($('act-email') as HTMLInputElement).value.trim(), consent = ($('act-consent') as HTMLInputElement).checked;
+    if (email !== '' && !consent) { am('Tick the box to send your e-mail — or empty the field.'); return; }
+    ($('act-go') as HTMLButtonElement).disabled = true; am('activating …', false);
+    const r = await api.activate(email !== '' ? { email, consent } : {});
+    ($('act-go') as HTMLButtonElement).disabled = false;
+    if (!r.ok) { am(r.message); return; }
+    am('Activated — connecting …', false);
+    setTimeout(() => location.reload(), 600);
+  };
+  a.showModal();
+}
+/** 0.2.0 N1: what changed in this version, until "don't show again" is ticked for it */
+function showWhatsNew(saved: Saved): void {
   const news = whatsNewFor(__APP_VERSION__, saved.whatsNewSeen, parseChangelog(__CHANGELOG__));
-  if (news) {
-    const d = $<HTMLDialogElement>('whatsnew');
-    $('wn-title').textContent = `What's new in ${__APP_LABEL__}`;
-    $('wn-list').innerHTML = news.map((l) => `<li>${changeHtml(l, esc)}</li>`).join('');
-    $('wn-close').onclick = () => { if (($('wn-hide') as HTMLInputElement).checked) void api.dismissWhatsNew(__APP_VERSION__); d.close(); };
-    // owner 23.11.2026 („wo ist die … email“): the activation with its e-mail field comes first — What's new lay over it; it waits until
-    // the activation is closed (after an activation the page starts again and shows it then)
-    const act = $<HTMLDialogElement>('activate');
-    if (act.open) act.addEventListener('close', () => d.showModal(), { once: true }); else d.showModal();
-  }
-  // 0.2.21 (owner 18.11.2026: "pop-up beim start, dass nur bis zum 31.12. unser SIM NATS verbunden werden kann"): the day the demo's key
-  // ends (from the key, never from the code) — after What's new, until "don't show again" for that day
+  if (!news) return;
+  const d = $<HTMLDialogElement>('whatsnew');
+  $('wn-title').textContent = `What's new in ${__APP_LABEL__}`;
+  $('wn-list').innerHTML = news.map((l) => `<li>${changeHtml(l, esc)}</li>`).join('');
+  $('wn-close').onclick = () => { if (($('wn-hide') as HTMLInputElement).checked) void api.dismissWhatsNew(__APP_VERSION__); d.close(); };
+  // owner 23.11.2026 („wo ist die … email“): the activation with its e-mail field comes first — What's new lay over it; it waits until
+  // the activation is closed (after an activation the page starts again and shows it then)
+  const act = $<HTMLDialogElement>('activate');
+  if (act.open) act.addEventListener('close', () => d.showModal(), { once: true }); else d.showModal();
+}
+/** 0.2.21 (owner 18.11.2026: "pop-up beim start, dass nur bis zum 31.12. unser SIM NATS verbunden werden kann"): the day the demo's key
+ *  ends (from the key, never from the code) — after What's new, until "don't show again" for that day */
+function showDemoNotice(saved: Saved): void {
   const until = saved.demoUntil;
-  if (until !== undefined && saved.demoNoticeSeen !== until) {
-    const n = $<HTMLDialogElement>('demo-notice');
-    const day = new Date(until + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
-    $('dn-until').textContent = day; $('dn-until2').textContent = day;
-    $('dn-close').onclick = () => { if (($('dn-hide') as HTMLInputElement).checked) void api.dismissDemoNotice(until); n.close(); };
-    const wn = $<HTMLDialogElement>('whatsnew');
-    if (wn.open) wn.addEventListener('close', () => n.showModal(), { once: true }); else n.showModal();
-  }
-  if (saved.connect) {
-    const c = saved.connect;
-    // the form opens on the demo (0.2.3 UX-AK2) and stands for its built-in entry: its kept key is used without reaching the page
-    putConnect(conns.find((x) => sameBroker(x.connect, c))?.name, c);
-    // 0.2.2 UX-AK1 (owner 28.10.2026): the connection that worked last time is connected again by itself
-    if (saved.autoConnect === true) $<HTMLFormElement>('connect').requestSubmit();
-  }
-  if (saved.model && !modelTouched) {
-    field('model', 'dir').value = saved.model.source;
-    dirHost = hostOf(saved.model.source);
-    tokenStored = saved.model.hasToken === true ? saved.model.tokenOrigin : undefined;
-    tokenHints();
-    if (await readTags() && !modelTouched) {
-      const pick = (id: string, v: string | undefined) => { const sel = $(id) as HTMLSelectElement; if (v !== undefined && [...sel.options].some((o) => o.value === v)) sel.value = v; };
-      pick('tag', saved.model.ref);
-      pick('site', saved.model.site);
-      // 0.2.19 (18.11.2026): no site saved — none is sent; the app takes the model's only site or names its sites
-      if (saved.model.site === undefined) ($('site') as HTMLSelectElement).value = '';
-      // the model used last is used again; connecting stays a click
-      if (($('tag') as HTMLSelectElement).value === saved.model.ref && !modelTouched) $<HTMLFormElement>('model').requestSubmit();
-    }
-  }
+  if (until === undefined || saved.demoNoticeSeen === until) return;
+  const n = $<HTMLDialogElement>('demo-notice');
+  const day = new Date(until + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+  $('dn-until').textContent = day; $('dn-until2').textContent = day;
+  $('dn-close').onclick = () => { if (($('dn-hide') as HTMLInputElement).checked) void api.dismissDemoNotice(until); n.close(); };
+  const wn = $<HTMLDialogElement>('whatsnew');
+  if (wn.open) wn.addEventListener('close', () => n.showModal(), { once: true }); else n.showModal();
+}
+/** the connect form as it was last time; the connection that worked is connected again by itself */
+function restoreConnect(saved: Saved): void {
+  if (!saved.connect) return;
+  const c = saved.connect;
+  // the form opens on the demo (0.2.3 UX-AK2) and stands for its built-in entry: its kept key is used without reaching the page
+  putConnect(conns.find((x) => sameBroker(x.connect, c))?.name, c);
+  // 0.2.2 UX-AK1 (owner 28.10.2026): the connection that worked last time is connected again by itself
+  if (saved.autoConnect === true) $<HTMLFormElement>('connect').requestSubmit();
+}
+/** the model of last time: its release (or branch) and site are picked again, and it is used again unless the user touched the form */
+async function restoreModel(saved: Saved): Promise<void> {
+  if (!saved.model || modelTouched) return;
+  field('model', 'dir').value = saved.model.source;
+  dirHost = hostOf(saved.model.source);
+  tokenStored = saved.model.hasToken === true ? saved.model.tokenOrigin : undefined;
+  tokenHints();
+  if (!(await readTags()) || modelTouched) return;
+  const pick = (id: string, v: string | undefined) => { const sel = $(id) as HTMLSelectElement; if (v !== undefined && [...sel.options].some((o) => o.value === v)) sel.value = v; };
+  pick('tag', saved.model.ref);
+  pick('site', saved.model.site);
+  // 0.2.19 (18.11.2026): no site saved — none is sent; the app takes the model's only site or names its sites
+  if (saved.model.site === undefined) ($('site') as HTMLSelectElement).value = '';
+  // the model used last is used again; connecting stays a click
+  if (($('tag') as HTMLSelectElement).value === saved.model.ref && !modelTouched) $<HTMLFormElement>('model').requestSubmit();
+}
+void (async () => {
+  const saved = await api.settings();
+  hasActivation = saved.activation !== undefined;
+  setupConnections(saved);
+  setupUpdateCheck();
+  setupActivation(saved);
+  showWhatsNew(saved);
+  showDemoNotice(saved);
+  restoreConnect(saved);
+  await restoreModel(saved);
 })();
 // 0.2.21: a new 2-hour demo session after the last one ended
 $('demo-reconnect').addEventListener('click', () => {

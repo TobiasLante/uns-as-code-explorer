@@ -4,13 +4,19 @@
 // "Claude for Manufacturing (Export)" and "Claude for Manufacturing + UNSaC").
 // The left lane: per system the records in which the key appears (as a user searches the order number in each system) — never a model join.
 import { drain, drainAsync } from '@uns-explorer/views';
-import { csvCell } from './compare.ts';
+import { csvCell, sortByIdSteps } from './compare.ts';
 import type { ExportFile } from './compare.ts';
 
-type Entry = { informationObjectType?: string; isa95InformationObjectType?: string; object?: { class?: string; id?: string; sourceId?: string }; path?: unknown[]; data?: Record<string, unknown> };
+type Entry = { informationObjectType?: string; isa95InformationObjectType?: string; object?: { class?: string; id?: string | null; sourceId?: string; subject?: string }; path?: unknown[]; data?: Record<string, unknown> };
 
-/** one line of the visible export recipe: the system, how it was searched, the rows the export gives and the rows the record holds */
-export interface RecipeLine { system: string; search: string; rows: number; inRecord: number }
+/** one system's export: how it was searched, its rows, how many of its records the work record holds; `key` = the ERP was queried by this
+ *  key (so the record must hold every row of it), absent for a period export (which holds the whole system, not the case).
+ *  `asked` = how many of the rows lie in the period the work record was asked for, where that is fewer than all: the ERP queried by a key
+ *  gives every row of it, the record holds the period's */
+export interface RecipeLine { system: string; search: string; rows: number; inRecord: number; key?: string; asked?: number }
+/** the period a work record is asked for, and per system the field that dates its records in it (a system without one is not cut);
+ *  `via` = the systems whose records the work record reaches only through dated ones (the orders of a period's confirmations) */
+export interface RecordPeriod { from: number; to: number; timeField: ReadonlyMap<string, string>; via?: ReadonlyMap<string, readonly string[]> }
 export interface UserExports { files: ExportFile[]; recipe: RecipeLine[]; machines: string[]; window?: { from: number; to: number }; followed?: string[] }
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
@@ -92,8 +98,8 @@ function* caseWindowSteps(pool: SysRecord[], keys: string[], now: number): Gener
  *  reads (the same on both sides) */
 /** the records the export side pulls from, the newest version of a record first (userExports keeps the first one it meets): the work
  *  record's records, then the period's, then the snapshot's. The record comes from UNS-as-Code after the snapshot; a running order gets new
- *  confirmations in between, and a person exporting from the system then gets them too (QA review 0.3.1: record 1,446 confirmations, the
- *  export side's file 1,426, both answers missed the core fact). Only data rows — the keys stay the systems' own (owner 24.11.)
+ *  confirmations in between, and a person exporting from the system then gets them too; without them the export side holds fewer
+ *  confirmations than the record and answers built on both miss the core fact. Only data rows — the keys stay the systems' own
  *  @param recordEntries  the work record's entries ({ object: { sourceId, id }, data }); entries without a system record are skipped
  *  @param period         the period's records read for this run
  *  @param snapshot       the session's records at the run's snapshot */
@@ -108,12 +114,12 @@ export function* exportPool(recordEntries: readonly unknown[], period: Iterable<
   yield* snapshot;
 }
 
-export function userExports(systems: string[], keys: string[], now = Date.now(), pool: Iterable<SysRecord> = [], window?: { from: number; to: number }): UserExports {
-  return drain(userExportSteps(systems, keys, now, pool, window));
+export function userExports(systems: string[], keys: string[], now = Date.now(), pool: Iterable<SysRecord> = [], window?: { from: number; to: number }, asked?: RecordPeriod): UserExports {
+  return drain(userExportSteps(systems, keys, now, pool, window, asked));
 }
-export const userExportsAsync = (systems: string[], keys: string[], now = Date.now(), pool: Iterable<SysRecord> = [], window?: { from: number; to: number }) =>
-  drainAsync(userExportSteps(systems, keys, now, pool, window));
-function* userExportSteps(systems: string[], keys: string[], now: number, pool: Iterable<SysRecord>, window?: { from: number; to: number }): Generator<void, UserExports> {
+export const userExportsAsync = (systems: string[], keys: string[], now = Date.now(), pool: Iterable<SysRecord> = [], window?: { from: number; to: number }, asked?: RecordPeriod) =>
+  drainAsync(userExportSteps(systems, keys, now, pool, window, asked));
+function* userExportSteps(systems: string[], keys: string[], now: number, pool: Iterable<SysRecord>, window?: { from: number; to: number }, asked?: RecordPeriod): Generator<void, UserExports> {
   const hit = keyHit(keys);
   const inWindow = (r: SysRecord) => window !== undefined && actualTimes(r, now).some((x) => x >= window.from && x <= window.to);
   const bySource = new Map<string, SysRecord[]>();
@@ -136,10 +142,29 @@ function* userExportSteps(systems: string[], keys: string[], now: number, pool: 
   let lo = Infinity, hi = -Infinity;
   const q = (ks: string[]) => ks.map((k) => `"${k}"`).join(' or ');
   const day = (x: number) => new Date(x).toISOString().slice(0, 16) + 'Z';
+  const inPeriod = (r: SysRecord, field: string): boolean => { const at = Date.parse(String(r.data[field] ?? '')); return asked !== undefined && at >= asked.from && at < asked.to; };
+  // what the period's rows of the systems on the way name; undefined when none of these systems was exported (then nothing can be compared)
+  function* namedInPeriod(via: readonly string[]): Generator<void, Set<string> | undefined> {
+    const on = via.filter((v) => bySource.has(v));
+    if (on.length === 0) return undefined;
+    const values = new Set<string>();
+    for (const v of on) for (const r of bySource.get(v)!) { if (inPeriod(r, asked!.timeField.get(v)!)) for (const x of Object.values(r.data)) if (scalar(x)) values.add(String(x)); yield; }
+    return values;
+  }
   for (const src of [...systems].sort()) {
-    const mine = (bySource.get(src) ?? []).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    const how = isErp(src) || window === undefined ? `the ERP queried by ${q(keys)}` : `the system's export of ${day(window.from)} … ${day(window.to)}`;
-    recipe.push({ system: src, search: how, rows: mine.length, inRecord: 0 });
+    const mine = yield* sortByIdSteps(bySource.get(src) ?? []);
+    const byKey = isErp(src) || window === undefined;
+    const how = byKey ? `the ERP queried by ${q(keys)}` : `the system's export of ${day(window.from)} … ${day(window.to)}`;
+    const field = byKey ? asked?.timeField.get(src) : undefined;
+    let due: number | undefined;
+    if (asked !== undefined && field !== undefined) {
+      due = 0;
+      for (const r of mine) { if (inPeriod(r, field)) due++; yield; }
+    } else if (byKey && asked?.via?.has(src)) {
+      const values = yield* namedInPeriod(asked.via.get(src)!);
+      if (values !== undefined) { due = 0; for (const r of mine) { if (values.has(r.id)) due++; yield; } }
+    }
+    recipe.push({ system: src, search: how, rows: mine.length, inRecord: 0, ...(byKey ? { key: q(keys) } : {}), ...(due !== undefined && due < mine.length ? { asked: due } : {}) });
     if (mine.length === 0) continue;
     const cols = new Set<string>();
     for (const r of mine) { for (const c of Object.keys(r.data)) cols.add(c); yield; }
@@ -164,9 +189,9 @@ function* userExportSteps(systems: string[], keys: string[], now: number, pool: 
 export interface ClaimCheck {
   /** IDs the record ties to the anchor through the model */
   proven: string[];
-  /** IDs that exist on the hub but are not tied to this case */
+  /** IDs that exist (on the hub, or in the files the lane was given) but are not tied to this case */
   unrelated: string[];
-  /** IDs that exist nowhere (made up or mistyped) */
+  /** IDs that exist neither on the hub nor in what the lane was given (made up or mistyped) */
   unknown: string[];
   /** per information object type: how many of the record's objects the answer does not name */
   missed: Record<string, { missed: number; of: number }>;
@@ -177,8 +202,10 @@ const ID_TOKEN = /[A-Za-z0-9][A-Za-z0-9_.:%\-]*\d[A-Za-z0-9_.:%\-]*/g;
 const prefixOf = (id: string): string => { const m = /^[^\d]*/.exec(id); return m ? m[0] : ''; };
 
 /** the same rule for both answers: each ID in the text against the record (and the hub for the ones the record does not hold) */
-/** exists: true = on the hub, 'anchor' = another name of the anchor itself (the machine sgm-006 for the anchor sgm-06) */
-export async function claimCheck(text: string, rec: Record<string, unknown>, exists: (id: string) => Promise<boolean | 'anchor'>, limit = 40): Promise<ClaimCheck> {
+/** given: which of some IDs stand in the files the lane was given — an ID a system's export names is the plant's, even when no record of its
+ *  own is on the hub any more (a nonconformance report outlives the inspection lot it names).
+ *  exists: true = on the hub, 'anchor' = another name of the anchor itself (the machine sgm-006 for the anchor sgm-06) */
+export async function claimCheck(text: string, rec: Record<string, unknown>, exists: (id: string) => Promise<boolean | 'anchor'>, limit = 40, given?: (ids: readonly string[]) => Promise<ReadonlySet<string>>): Promise<ClaimCheck> {
   const entries = entriesOf(rec);
   const anchor = (rec['anchor'] as { id?: string } | undefined)?.id;
   const ids = new Map<string, string>();
@@ -203,6 +230,12 @@ export async function claimCheck(text: string, rec: Record<string, unknown>, exi
     if (asked++ >= limit) break;
     const x = await exists(t);
     (x === "anchor" ? proven : x ? unrelated : unknown).push(t);
+  }
+  if (given !== undefined && unknown.length > 0) {
+    const real = await given(unknown);
+    unrelated.push(...unknown.filter((id) => real.has(id)));
+    unrelated.sort();
+    unknown.splice(0, unknown.length, ...unknown.filter((id) => !real.has(id)));
   }
   const missed: ClaimCheck['missed'] = {};
   const named = new Set(proven);
@@ -229,32 +262,193 @@ const DECISION = /^(ACCEPT|ACCEPTED|REJECT|REJECTED|REWORK)$/i;
 // number stands WITH its decision word: the number nearest to the word in its clause (", " · "; " · " and "), else in its sentence or table
 // row; every such number must be n. Numbers inside IDs (T2040, QMLOT-4), times, dates and percentages are no count; "non-accepted" /
 // "not accepted" is not the decision.
-const COUNT = /(?<![\w.,:\-…/])(\d{1,3}(?:,\d{3})+|\d+)(?![\w\-…/]|[.,:]\d|\s?%)/g;
-const numbersIn = (t: string, off: number) => [...t.matchAll(COUNT)].map((m) => ({ n: Number(m[1]!.replace(/,/g, '')), at: off + m.index!, end: off + m.index! + m[0].length }));
+// a day before its month ("22 Dec") and a time without its colon ("0855") are no counts either
+const MONTH = String.raw`(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)`;
+const COUNT = new RegExp(String.raw`(?<![\w.,:\-…/])(\d{1,3}(?:,\d{3})+|(?!0\d)\d+)(?![\w\-…/]|[.,:]\d|\s?%|\s${MONTH})`, 'g');
+// Counts written as words — "five rejects among 71 lots", "both were accepted" — are counts too (an answer that writes them in words states
+// the fact), "one" as well ("exactly one inspection lot … (accepted)") — but not the pronoun ("the one for article …", "which one"); a
+// number followed by "per" / "each" / "for each" ("5 NCRs, one per rejected lot") distributes, it counts nothing of its own
+const NUMBER_WORDS: Record<string, number> = { one: 1, both: 2, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20 };
+// a number word not followed by "of" ("two of the lots" names a part, not the count); "one" only when no determiner makes it a pronoun
+const WORD_COUNT = new RegExp(`(?<![\\w-])(?:(?<!\\b(?:the|this|that|which|any|each|every|no|a|another) )(one)|(${Object.keys(NUMBER_WORDS).filter((w) => w !== 'one').join('|')}))(?![\\w-])(?! of\\b)`, 'gi');
+const DISTRIBUTES = /^\s+(?:per|each|for each)\b/i;
+// "each NCR names one rejected lot" distributes as well
+const EACH_BEFORE = /\b(?:each|every)\b[^,;.|]*$/i;
+// every count in t (digits and words) with its place in the whole text (off = where t starts), counts that only distribute left out
+const numbersIn = (t: string, off: number) => [
+  ...[...t.matchAll(COUNT)].map((m) => ({ n: Number(m[1]!.replace(/,/g, '')), i: m.index!, len: m[0].length })),
+  ...[...t.matchAll(WORD_COUNT)].map((m) => ({ n: NUMBER_WORDS[(m[1] ?? m[2])!.toLowerCase()]!, i: m.index!, len: m[0].length })),
+].filter((x) => !DISTRIBUTES.test(t.slice(x.i + x.len)) && !(/^one$/i.test(t.slice(x.i, x.i + x.len)) && EACH_BEFORE.test(t.slice(0, x.i)))).map((x) => ({ n: x.n, at: off + x.i, end: off + x.i + x.len }));
 const nearest = (nums: { n: number; at: number; end: number }[], at: number, end: number) =>
   nums.map((x) => ({ ...x, d: x.end <= at ? at - x.end : x.at >= end ? x.at - end : 0 })).sort((a, b) => a.d - b.d || a.at - b.at)[0]?.n;
-export function decisionStated(text: string, decision: string, n: number): boolean {
-  const word = new RegExp(`(?<![\\w-])(?<!\\bnot )(?<!\\bnon[- ])${decision.toLowerCase().slice(0, 5)}\\w*`, 'gi');
-  const bound: number[] = [];
+// how far before the decision word "decision:" is looked for (one lot's own decision, "…, decision ACCEPT")
+const DECISION_LABEL_LOOKBACK = 12;
+// the words that may stand between a count and its decision: "184 inspection lots on the order were rejected", "20 sent to rework"
+const LINK_WORDS = String.raw`(?:inspection|in-process|first-article|lots?|on|the|this|order|run|were|was|are|is|have|been|got|sent|going|went|for|to|decided|marked|as|with|decision)`;
+const NUM_BEFORE = new RegExp(String.raw`(?:^|[^\w])((?:[*_]*\s+[*_]*${LINK_WORDS})*)[*_]*\s+[*_]*$`, 'i');
+const PREDICATE = /\b(?:were|was|are|is|been|got|sent|went)\b/i;
+// "12 rejected parts" counts parts, not lots
+const NOT_LOTS_AFTER = /^[*_]*\s+(?:parts?|pieces?|units?|samples?)\b/i;
+interface DecisionCount { n: number; at: number; tied: boolean }
+/** the count written together with the decision word at [at, end) of a sentence: "23 rejected", "12 of 184 lots were rejected",
+ *  "REJECT: 23", "| REJECT | 23 |" — undefined when no count is written that way, or when one stands on both sides of the word */
+function tiedCount(sentence: string, nums: { n: number; at: number; end: number }[], at: number, end: number): number | undefined {
+  if (NOT_LOTS_AFTER.test(sentence.slice(end))) return undefined;
+  let before: number | undefined;
+  const i = nums.filter((x) => x.end <= at).length - 1;   // the counts stand in the order of the text
+  const m = i < 0 ? null : NUM_BEFORE.exec(`#${sentence.slice(nums[i]!.end, at)}`);
+  if (m !== null && m.index === 0) {
+    const lead = sentence.slice(0, nums[i]!.at), part = nums[i - 1];
+    const ofWhole = /\b(?:of|among)\s+(?:the\s+|all\s+)?[*_]*$/i.exec(lead);
+    // "12 of 184 lots were rejected" counts 12; "four of the five rejections" speaks of 5; "of 463 lots rejected …" counts nothing yet
+    if (ofWhole === null) before = nums[i]!.n;
+    else if (PREDICATE.test(m[1]!)) before = part !== undefined && part.end >= ofWhole.index - 1 ? part.n : undefined;
+    else if (m[1]!.trim() === '') before = nums[i]!.n;
+  }
+  const cell = sentence.slice(sentence.lastIndexOf('|', at - 1) + 1, at);
+  const after = nums.find((x) => x.at >= end);
+  const gap = after === undefined ? '' : sentence.slice(end, after.at);
+  const follows = after !== undefined && (/^[*_]*(?:\s+(?:inspection\s+)?lots?)?[*_]*\s*(?:[:=]\s*|\(|\s)[*_]*$/i.test(gap) || (/^[*_]*(?:\s+(?:inspection\s+)?lots?)?[*_]*\s*\|\s*[*_]*$/i.test(gap) && !/[/,]/.test(cell))) ? after.n : undefined;
+  return before !== undefined && follows !== undefined ? undefined : before ?? follows;
+}
+const decisionWord = (decision: string): RegExp => new RegExp(`(?<![\\w-])(?<!\\bnot )(?<!\\bnon[- ])${decision.toLowerCase().slice(0, 5)}\\w*`, 'gi');
+const SENTENCE_END = /(?<=[.!?])\s+|\n/;
+/** every count an answer gives for a decision; tied = written together with the decision word, else only the nearest number to it */
+function decisionCounts(text: string, decision: string): DecisionCount[] {
+  const word = decisionWord(decision);
+  const out: DecisionCount[] = [];
   let off = 0;
-  for (const sentence of text.split(/(?<=[.!?])\s+|\n/)) {
+  for (const sentence of text.split(SENTENCE_END)) {
     const start = text.indexOf(sentence, off); off = start + sentence.length;
+    const nums = numbersIn(sentence, 0).sort((a, b) => a.at - b.at);
     for (const w of sentence.matchAll(word)) {
       const at = start + w.index!, end = at + w[0].length;
+      const tied = tiedCount(sentence, nums, w.index!, w.index! + w[0].length);
+      if (tied !== undefined) { out.push({ n: tied, at, tied: true }); continue; }
       const clauses = [...sentence.matchAll(/[^,;]+?(?=,\s|;\s|\sand\s|$)|(?<=\sand\s)[^,;]+?(?=,\s|;\s|$)/g)];
       const own = clauses.find((c) => start + c.index! <= at && end <= start + c.index! + c[0].length);
       const inClause = own !== undefined ? nearest(numbersIn(own[0], start + own.index!), at, end) : undefined;
+      // one lot's own decision ("sample size 2, decision ACCEPT") is no count: without a number in its clause it binds none from the sentence
+      if (inClause === undefined && /\bdecision:?\s+$/i.test(text.slice(Math.max(0, at - DECISION_LABEL_LOOKBACK), at))) continue;
       const v = inClause ?? nearest(numbersIn(sentence, start), at, end);
-      if (v !== undefined) bound.push(v);
+      if (v !== undefined) out.push({ n: v, at, tied: false });
     }
   }
-  return bound.length > 0 && bound.every((v) => v === n);
+  return out;
 }
+/** whether an answer text states n as the count of a decision (ACCEPT, REJECT, REWORK, …).
+ *  Why: a number that merely stands somewhere in the answer must not score as the count. The counts written together with the decision word
+ *  ("23 rejected") decide, and each of them must be n; a number that is only the nearest one ("23 rejects among 463 … the reject rate")
+ *  says nothing against them. Without such a count the nearest numbers decide, by the same rule.
+ *  text: the answer; decision: the decision word, matched by its first five letters so ACCEPT also finds "accepted"; n: the true count */
+export function decisionStated(text: string, decision: string, n: number): boolean {
+  const all = decisionCounts(text, decision), tied = all.filter((c) => c.tied);
+  const bound = tied.length > 0 ? tied : all;
+  return bound.length > 0 && bound.every((c) => c.n === n);
+}
+
+const ALL_DECISIONS = ['ACCEPT', 'REJECT', 'REWORK'];
+// up to this many objects an answer names one by one instead of counting them
+const NAMED_ONE_BY_ONE = 3;
+/** whether an answer gives the decision of each of a few lots by the lot's own id ("QMLOT-… (ACCEPT)", "QMLOT-…, decision ACCEPT"): that
+ *  states the case's decisions without a count. A count of the same decision that is another number contradicts it — unless its line says
+ *  that it speaks of another set of lots ("466 inspection lots in the run, 399 ACCEPT"), which the case's own lots are only a part of. */
+function decisionsNamed(text: string, decision: string, ids: readonly string[], caseLots: number): boolean {
+  if (ids.length === 0 || ids.length > NAMED_ONE_BY_ONE || ids.some((id) => id === '')) return false;
+  const pieces = text.split(SENTENCE_END);
+  const denied = new RegExp(`\\b(?:not|never|no|without)\\b[^,;|]*\\b${decision.toLowerCase().slice(0, 5)}`, 'i');
+  const others = ALL_DECISIONS.filter((d) => d !== decision);
+  const named = (id: string) => pieces.some((p) => idStated(p, id) && decisionWord(decision).test(p) && !denied.test(p) && !others.some((d) => decisionWord(d).test(p)));
+  if (!ids.every(named)) return false;
+  return decisionCounts(text, decision).filter((c) => c.tied && c.n !== ids.length).every((c) => {
+    const from = text.lastIndexOf('\n', c.at) + 1, to = text.indexOf('\n', c.at);
+    const line = text.slice(from, to < 0 ? undefined : to);
+    return lotCounts(line).some((x) => x.n !== caseLots && x.n >= c.n) || breaksDownOthers(line, caseLots);
+  });
+}
+/** whether a line's decision counts add up to a total it states, and that total is not the case's number of lots: "the order's inspection
+ *  lots count 146: 130 ACCEPT, 11 REWORK, 5 REJECT" (QA #632) */
+function breaksDownOthers(line: string, caseLots: number): boolean {
+  if (!/\blots?\b/i.test(line)) return false;
+  // the loosely bound counts too ("1 final ACCEPT"): the sum has to come out exactly, so a wrong one denies the breakdown
+  const parts = ALL_DECISIONS.flatMap((d) => decisionCounts(line, d));
+  const total = parts.reduce((sum, c) => sum + c.n, 0);
+  return parts.length > 1 && total !== caseLots && numbersIn(line, 0).some((x) => x.n === total);
+}
+
+/** whether an answer breaks down all lots of the case in one sentence ("152 inspection lots: 132 accepted, 11 rework and 9 rejected") with n
+ *  for this decision: the counts add up to the stated number of the case's lots, so a count elsewhere in the answer speaks of a part of them
+ *  (its in-process lots) or of something else (reworked parts). Another breakdown of all lots with another number contradicts it. */
+function brokenDownAs(text: string, decision: string, n: number, caseLots: number): boolean {
+  const given = new Set<number>();
+  for (const sentence of text.split(SENTENCE_END)) {
+    if (!numbersIn(sentence, 0).some((x) => x.n === caseLots)) continue;
+    const per = new Map(ALL_DECISIONS.map((d) => [d, decisionCounts(sentence, d).filter((c) => c.tied)] as const));
+    const parts = [...per.values()].filter((c) => c.length > 0);
+    if (parts.length < 2 || parts.some((c) => c.length > 1) || parts.reduce((sum, c) => sum + c[0]!.n, 0) !== caseLots) continue;
+    given.add(per.get(decision)?.[0]?.n ?? 0);
+  }
+  return given.size === 1 && given.has(n);
+}
+
+// the counts an answer gives of lots: "463 inspection lots", "184 in-process lots", "Inspection lots: 3", "| Inspection lots | 3 |"
+const LOTS_AFTER = /^[*_]*(?:\s+(?!of\b|and\b|or\b|per\b|accept|reject|rework)[A-Za-z][A-Za-z-]*){0,3}?\s+lots?\b/i;
+const LOTS_BEFORE = /\blots?[*_]*\s*(?:[:=|]\s*)[*_]*$/i;
+const lotCounts = (t: string): { n: number; phrase: string }[] => numbersIn(t, 0).flatMap((x) => {
+  const m = LOTS_AFTER.exec(t.slice(x.end)) ?? LOTS_BEFORE.exec(t.slice(0, x.at));
+  return m === null ? [] : [{ n: x.n, phrase: m.index === 0 ? m[0] : t.slice(Math.max(0, x.at - LOTS_LABEL_LOOKBACK), x.at) }];
+});
+// how far before "lots: 3" the kind of the lots is looked for ("Inspection lots: 3")
+const LOTS_LABEL_LOOKBACK = 24;
+// a small number stands in every answer by chance (a sample size, an operation, a day): up to this one it counts only beside its noun
+const CHANCE_NUMBER_MAX = 20;
+/** the cells of a table that stand under a column whose head matches the noun, one text per cell: "| Scrap |" above "| 2 |" */
+function cellsUnder(text: string, noun: RegExp): string[] {
+  const cells = (l: string) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+  const out: string[] = [];
+  let head: string[] | undefined;
+  for (const l of text.split('\n')) {
+    if (!l.trim().startsWith('|')) { head = undefined; continue; }
+    if (head === undefined) { head = cells(l); continue; }
+    cells(l).forEach((c, i) => { if (noun.test(head![i] ?? '')) out.push(c); });
+  }
+  return out;
+}
+const only = (cell: string, n: number): boolean => { const xs = numbersIn(cell, 0); return xs.length === 1 && xs[0]!.n === n; };
+/** "Only one of them, QMLOT-…, names this lot itself": of the lots told before, n are tied to the case's own lot */
+function partThatNames(sentence: string, n: number): boolean {
+  const words = Object.keys(NUMBER_WORDS).filter((w) => NUMBER_WORDS[w] === n);
+  return new RegExp(`\\b(?:${[String(n), ...words].join('|')}) of (?:them|these|those)\\b`, 'i').test(sentence)
+    && /\b(?:names?|cites?|carr(?:y|ies)|references?|refers? to)\b/i.test(sentence) && !/\b(?:not|never|no|none)\b/i.test(sentence);
+}
+/** whether an answer states n as the number of the case's lots of one kind. ids: the lots themselves — a few that are all named, with no
+ *  other count of them given, are counted by that */
+function lotsStated(text: string, n: number, kind: 'inspection' | 'material', ids: readonly string[]): boolean {
+  if (n > CHANCE_NUMBER_MAX) return states(text, n);
+  const ofKind = text.split(SENTENCE_END).flatMap((p) => {
+    const inspection = /\binspection lots?\b/i.test(p);
+    return lotCounts(p).filter((c) => (kind === 'inspection' ? /inspection/i.test(c.phrase) || (inspection && !/material/i.test(c.phrase)) : !/inspection/i.test(c.phrase)));
+  });
+  if (ofKind.some((c) => c.n === n)) return true;
+  if (cellsUnder(text, kind === 'inspection' ? /inspection lots?/i : /^(?!.*inspection).*\blots?\b/i).some((c) => only(c, n))) return true;
+  if (ids.length === n && n <= NAMED_ONE_BY_ONE && text.split(SENTENCE_END).some((p) => partThatNames(p, n) && ids.every((id) => id !== '' && idStated(p, id)))) return true;
+  return ofKind.length === 0 && ids.length === n && n <= NAMED_ONE_BY_ONE && ids.every((id) => id !== '' && idStated(text, id));
+}
+/** whether an answer states n parts: a small number only as the one nearest to their noun in a sentence or row, or in their column */
+const partsStated = (text: string, n: number, noun: RegExp): boolean =>
+  n > CHANCE_NUMBER_MAX ? states(text, n) : text.split(SENTENCE_END).some((p) => [...p.matchAll(new RegExp(noun.source, 'gi'))].some((w) => nearest(numbersIn(p, 0), w.index!, w.index! + w[0].length) === n)) || cellsUnder(text, noun).some((c) => only(c, n));
 
 /** owner 22.11.2026 („die bewertung der antwort unten ist sinnfrei“): instead of counting calls and seconds, the core facts of the case —
  *  taken from the ISA-95 work record by the same rule for both answers — and whether each answer states them. machineOf: a raw machine name
  *  → its model element (or undefined); namesOf: an element → every name the record and the model give it */
 export function factCheck(text: string, rec: Record<string, unknown>, machineOf: (raw: string) => string | undefined): FactCheck {
+  return drain(factCheckSteps(text, rec, machineOf));
+}
+/** the same facts, with the event loop let through between slices of work: every value of every entry is looked up as a machine, so the
+ *  check of both answers against a record of ~9,000 entries held the app's window for the whole of it */
+export const factCheckAsync = (text: string, rec: Record<string, unknown>, machineOf: (raw: string) => string | undefined): Promise<FactCheck> => drainAsync(factCheckSteps(text, rec, machineOf));
+// the passes that read every value of the entries yield after each entry; drainAsync decides when a slice is long enough
+function* factCheckSteps(text: string, rec: Record<string, unknown>, machineOf: (raw: string) => string | undefined): Generator<void, FactCheck> {
   const all = entriesOf(rec);
   const anchorOf = (rec['anchor'] ?? {}) as { type?: string; id?: unknown };
   const anchorId = typeof anchorOf.id === 'string' ? raw(anchorOf.id) : '';
@@ -270,12 +464,15 @@ export function factCheck(text: string, rec: Record<string, unknown>, machineOf:
   const named = new Set(anchorEntry !== undefined ? strings(anchorEntry) : []);
   const anchorEl = onMachine ? machineOf(anchorId) : undefined;
   const namesAnchor = (e: Entry) => strings(e).some((v) => v === anchorId || (anchorEl !== undefined && machineOf(v) === anchorEl));
-  const ring = all.filter((e) => e !== anchorEntry && idOf(e) !== anchorId && (namesAnchor(e) || named.has(idOf(e))));
+  const ring: Entry[] = [];
+  for (const e of all) { if (e !== anchorEntry && idOf(e) !== anchorId && (namesAnchor(e) || named.has(idOf(e)))) ring.push(e); yield; }
   const ringIds = new Set(ring.map(idOf));
-  const entries = [...ring, ...all.filter((e) => e.informationObjectType === 'OperationsEvent' && !ring.includes(e) && strings(e).some((v) => ringIds.has(v) || v === anchorId))];
+  const entries = [...ring];
+  for (const e of all) { if (e.informationObjectType === 'OperationsEvent' && !ring.includes(e) && strings(e).some((v) => ringIds.has(v) || v === anchorId)) entries.push(e); yield; }
   // the machines that actually ran: the machine fields of the confirmations and responses, resolved by the model
   const ran = new Map<string, Set<string>>();
   for (const e of entries) {
+    yield;
     const c = e.informationObjectType ?? '';
     if (!/Confirmation|Response|Actual/i.test(c)) continue;
     for (const [k, v] of Object.entries(e.data ?? {})) {
@@ -289,6 +486,9 @@ export function factCheck(text: string, rec: Record<string, unknown>, machineOf:
   // a machine is named when any name in the answer resolves to it (sgm-04 for sgm-004) — the model decides, not the spelling
   const said = new Set<string>();
   for (const m of text.matchAll(/[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*\d[A-Za-z0-9]*/g)) { const el = machineOf(m[0]); if (el !== undefined) said.add(el); }
+  // "probably sgm-01, but no system states it" guesses the machine, it does not state it (QA #641)
+  const guessed = new Set<string>();
+  for (const m of text.matchAll(/\b(?:probably|presumably|(?:most|very) likely|vermutlich|wahrscheinlich)[\s*_`]+([A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*\d[A-Za-z0-9]*)/gi)) { const el = machineOf(m[1]!); if (el !== undefined) guessed.add(el); }
   // a type the record says did not come whole (own 8D run 24.11.: no inspection lot and no NCR came, the counts named 421 and 23) is no fact
   // to score: its number in the record is not the case's
   const short = new Set((Array.isArray(rec['notes']) ? rec['notes'] : []).flatMap((n) => { const m = /^not all entries came: ([A-Za-z]+):/.exec(String(n)); return m ? [m[1]!] : []; }));
@@ -304,7 +504,7 @@ export function factCheck(text: string, rec: Record<string, unknown>, machineOf:
     const timeOf = (e: Entry) => Math.max(...Object.entries(e.data ?? {}).filter(([k, v]) => /time|_at$/i.test(k) && !/planned/i.test(k) && typeof v === 'string').map(([, v]) => Date.parse(v as string)).filter((x) => !Number.isNaN(x)), -Infinity);
     // the first of the newest, in one pass (0.3.0, rc4 freeze: a sort read every entry's times again for each comparison)
     let newest: Entry | undefined, newestAt = -Infinity;
-    for (const e of conf) { const at = timeOf(e); if (newest === undefined || at > newestAt) { newest = e; newestAt = at; } }
+    for (const e of conf) { const at = timeOf(e); if (newest === undefined || at > newestAt) { newest = e; newestAt = at; } yield; }
     // the production order, not a job order id (own breakdown run 24.11.: the job order "CO-….10" was expected, an answer naming the order
     // CO-… scored ✗); an answer naming the job order of that order counts too
     const orderVals = (e: Entry | undefined) => Object.entries(e?.data ?? {}).filter(([k, v]) => /production_order|order_no|work_order/i.test(k) && typeof v === 'string' && v !== '').map(([, v]) => v as string);
@@ -314,7 +514,11 @@ export function factCheck(text: string, rec: Record<string, unknown>, machineOf:
     // orders belong to one production order; otherwise (none running, or several orders) the newest confirmation's order stands
     const RUNNING_STATUS = /^(running|in[ _-]?progress|started|active)$/i;
     const isRunning = (job: Entry) => Object.entries(job.data ?? {}).some(([field, value]) => /status/i.test(field) && typeof value === 'string' && RUNNING_STATUS.test(value.trim()));
-    const runningJobs = entries.filter((job) => job.informationObjectType === 'JobOrder' && isRunning(job));
+    // the record gives a job order's status as of now, the question looks at the time up to the stop: an order that started after the
+    // question's period is not the one the machine stopped on (QA journey v0.3.5: stop 16:14, the next order started 16:45)
+    const periodEnd = Date.parse(String((rec['isa95'] as { EffectiveEndDate?: unknown } | undefined)?.EffectiveEndDate ?? ''));
+    const startedLater = (job: Entry) => Object.entries(job.data ?? {}).some(([field, value]) => /start/i.test(field) && typeof value === 'string' && Date.parse(value) >= periodEnd);
+    const runningJobs = entries.filter((job) => job.informationObjectType === 'JobOrder' && isRunning(job) && !startedLater(job));
     const runningOrders = new Set(runningJobs.map((job) => productionOrderOf(orderVals(job))).filter((o): o is string => o !== undefined));
     const runningJob = runningOrders.size === 1 ? runningJobs[0] : undefined;
     const vals = orderVals(runningJob ?? newest);
@@ -322,10 +526,11 @@ export function factCheck(text: string, rec: Record<string, unknown>, machineOf:
     // the newest entry of a record whose walk stopped is not the last order — what came after the cut is missing (K1 night 2 review: 0
     // confirmations came, the September job order was scored as "its last order" of a machine that ran until the stop); a job order the ERP
     // gives as Running is the running order however far the walk came
-    if (order !== undefined && (runningJob !== undefined || !cut)) facts.push({ label: runningJob !== undefined ? 'its running order' : 'its last order', expect: order, hit: idStated(text, order) || vals.some((v) => v !== order && idStated(text, v)) });
+    const byArticle = order !== undefined && runningJob !== undefined && runningOrderByArticle(text, order, yield* ordersByArticle(all, (e) => productionOrderOf(orderVals(e))));
+    if (order !== undefined && (runningJob !== undefined || !cut)) facts.push({ label: runningJob !== undefined ? 'its running order' : 'its last order', expect: order, hit: idStated(text, order) || vals.some((v) => v !== order && idStated(text, v)) || byArticle });
     ran.clear();
   }
-  for (const [el, names] of ran) facts.push({ label: 'machine that actually ran', expect: [...names].join(' = '), hit: said.has(el) || [...names].some((n) => low.includes(n.toLowerCase())) });
+  for (const [el, names] of ran) facts.push({ label: 'machine that actually ran', expect: [...names].join(' = '), hit: (said.has(el) || [...names].some((n) => low.includes(n.toLowerCase()))) && !guessed.has(el) });
   // the case's single lot, order and job order (an NCR's lot and order, a lot's order and job order): named by its number when the case has
   // exactly one of that type (own runs 24.11.: the NCR question scored only the machine and the NCR, not the lot and order it asks for)
   for (const [type, label] of [['MaterialLot', 'its material lot'], ['ProductionOrder', 'its production order'], ['JobOrder', 'its job order']] as const) {
@@ -335,19 +540,28 @@ export function factCheck(text: string, rec: Record<string, unknown>, machineOf:
     if (one.length === 1 && idOf(one[0]!) !== '') facts.push({ label, expect: idOf(one[0]!), hit: idStated(text, idOf(one[0]!)) });
   }
   const count = (re: RegExp) => entries.filter((e) => re.test(e.informationObjectType ?? '')).length;
+  const idsOfType = (type: string) => entries.filter((e) => e.informationObjectType === type).map(idOf);
   const lots = count(/^MaterialLot$/), ils = count(/^InspectionLot$/);
-  if (lots > 1 && !cut && !short.has('MaterialLot')) facts.push({ label: 'number of material lots', expect: lots.toLocaleString('en'), hit: states(text, lots) });
-  if (ils > 0 && !cut && !short.has('InspectionLot')) facts.push({ label: 'number of inspection lots', expect: ils.toLocaleString('en'), hit: states(text, ils) });
+  if (lots > 1 && !cut && !short.has('MaterialLot')) facts.push({ label: 'number of material lots', expect: lots.toLocaleString('en'), hit: lotsStated(text, lots, 'material', idsOfType('MaterialLot')) });
+  if (ils > 0 && !cut && !short.has('InspectionLot')) facts.push({ label: 'number of inspection lots', expect: ils.toLocaleString('en'), hit: lotsStated(text, ils, 'inspection', idsOfType('InspectionLot')) });
   // the decisions of the inspection lots, counted
-  const dec = new Map<string, number>();
-  for (const e of entries) if (e.informationObjectType === 'InspectionLot') for (const v of Object.values(e.data ?? {})) if (typeof v === 'string' && DECISION.test(v)) { const d = v.toUpperCase().replace(/ED$/, ''); dec.set(d, (dec.get(d) ?? 0) + 1); break; }
-  for (const [d, n] of [...dec].sort()) if (ils > 0 && !cut && !short.has('InspectionLot')) facts.push({ label: `inspection lots decided ${d}`, expect: String(n), hit: decisionStated(text, d, n) });
+  const dec = new Map<string, string[]>();
+  for (const e of entries) {
+    if (e.informationObjectType === 'InspectionLot') for (const v of Object.values(e.data ?? {})) if (typeof v === 'string' && DECISION.test(v)) {
+      const d = v.toUpperCase().replace(/ED$/, ''), ids = dec.get(d);
+      // added to the decision's list in place: a new list per lot took ~150 ms for 9,000 lots
+      if (ids === undefined) dec.set(d, [idOf(e)]); else ids.push(idOf(e));
+      break;
+    }
+    yield;
+  }
+  for (const [d, ids] of [...dec].sort()) if (ils > 0 && !cut && !short.has('InspectionLot')) facts.push({ label: `inspection lots decided ${d}`, expect: String(ids.length), hit: decisionStated(text, d, ids.length) || decisionsNamed(text, d, ids, ils) || brokenDownAs(text, d, ids.length, ils) });
   // good and scrap of the confirmations, summed
-  const sum = (re: RegExp) => { let s = 0, any = false; for (const e of entries) if (/Confirmation/i.test(e.informationObjectType ?? '')) for (const [k, v] of Object.entries(e.data ?? {})) if (re.test(k) && typeof v === 'number') { s += v; any = true; } return any ? s : undefined; };
-  const good = sum(/^good_?qty$|^yield_?qty$/i), scrap = sum(/^scrap_?qty$/i);
+  function* sum(re: RegExp): Generator<void, number | undefined> { let s = 0, any = false; for (const e of entries) { if (/Confirmation/i.test(e.informationObjectType ?? '')) for (const [k, v] of Object.entries(e.data ?? {})) if (re.test(k) && typeof v === 'number') { s += v; any = true; } yield; } return any ? s : undefined; }
+  const good = yield* sum(/^good_?qty$|^yield_?qty$/i), scrap = yield* sum(/^scrap_?qty$/i);
   const confShort = [...short].some((c) => /Confirmation/i.test(c));
-  if (good !== undefined && good > 0 && !onMachine && !cut && !confShort) facts.push({ label: 'good parts confirmed', expect: good.toLocaleString('en'), hit: states(text, good) });
-  if (scrap !== undefined && scrap > 0 && !onMachine && !cut && !confShort) facts.push({ label: 'scrap confirmed', expect: scrap.toLocaleString('en'), hit: states(text, scrap) });
+  if (good !== undefined && good > 0 && !onMachine && !cut && !confShort) facts.push({ label: 'good parts confirmed', expect: good.toLocaleString('en'), hit: partsStated(text, good, /\bgood\b|\byield/i) });
+  if (scrap !== undefined && scrap > 0 && !onMachine && !cut && !confShort) facts.push({ label: 'scrap confirmed', expect: scrap.toLocaleString('en'), hit: partsStated(text, scrap, /\bscrap/i) });
   // UNS-as-Code 0.7.10: the case's nonconformance reports (ISA-95 OperationsEvent, RECORDS the inspection lot) — each one named by its
   // number; more than three counted (owner 22.11.2026: „er findet immer noch keinen NCR“)
   const ncrEntries = entries.filter((e) => e.informationObjectType === 'OperationsEvent' && typeof e.object?.id === 'string');
@@ -365,14 +579,100 @@ export function factCheck(text: string, rec: Record<string, unknown>, machineOf:
   }
   return { facts, hits: facts.filter((f) => f.hit).length };
 }
+/** where the work record holds fewer records of a system than the ERP gives for the case's key, the record is not whole for that system:
+ *  said per ISA-95 type of those records, in the words factCheck reads as "not whole", so that type gives no count to score (an answer cannot
+ *  state a fact the record does not hold). Only systems queried by the key are compared (`RecipeLine.key`). */
+export function keyShortfall(rec: Record<string, unknown>, recipe: readonly RecipeLine[]): string[] {
+  const entries = entriesOf(rec);
+  const held = idsPerSystem(entries);
+  const notes: string[] = [];
+  for (const line of recipe) {
+    const key = line.key;
+    if (key === undefined) continue;
+    const heldCount = held.get(line.system)?.size ?? 0;
+    // a record asked for a period holds the rows of that period; the ERP's later and earlier ones are not missing from it
+    const due = line.asked ?? line.rows;
+    if (heldCount >= due) continue;
+    const mine = entries.filter((e) => e.object?.sourceId === line.system);
+    // the ISA-95 types of those entries, as factCheck names them in "not all entries came: <Type>:" (a type name is one word of letters)
+    const types = [...new Set(mine.map((e) => e.informationObjectType ?? '').filter((type) => /^[A-Za-z]+$/.test(type)))];
+    if (types.length === 0) notes.push(`the work record holds none of the ${due} records ${line.system} gives for ${key}${line.asked !== undefined ? ' in its period' : ''}`);
+    for (const type of types) notes.push(`not all entries came: ${type}: the work record holds ${heldCount} of the ${due} records ${line.system} gives for ${key}${line.asked !== undefined ? ' in its period' : ''}`);
+  }
+  return notes;
+}
+/** the distinct record ids the work record holds per source system */
+function idsPerSystem(entries: readonly Entry[]): Map<string, Set<string>> {
+  const ids = new Map<string, Set<string>>();
+  for (const e of entries) {
+    const src = e.object?.sourceId;
+    if (src === undefined) continue;
+    // a record is its id; an entry without one (UNSaC gives null when the record carries none) is its hub subject — never all of them one
+    // record, which would count a whole system as 1 and call the record short of the ERP
+    const key = e.object?.id ?? e.object?.subject;
+    if (key === undefined || key === null) continue;
+    const set = ids.get(src) ?? new Set<string>();
+    set.add(key);
+    ids.set(src, set);
+  }
+  return ids;
+}
+/** the recipe with each system's count in the work record — the "the record holds" column of the evaluation, so a record short of an
+ *  export is seen next to it */
+export function withRecordCounts(recipe: readonly RecipeLine[], rec: Record<string, unknown>): RecipeLine[] {
+  const ids = idsPerSystem(entriesOf(rec));
+  return recipe.map((r) => ({ ...r, inRecord: ids.get(r.system)?.size ?? 0 }));
+}
+/** the record with keyShortfall's notes added (the record itself unchanged; the same record when nothing is short) */
+export function withKeyShortfall(rec: Record<string, unknown>, recipe: readonly RecipeLine[]): Record<string, unknown> {
+  const extra = keyShortfall(rec, recipe);
+  return extra.length === 0 ? rec : { ...rec, notes: [...(Array.isArray(rec['notes']) ? rec['notes'] : []), ...extra] };
+}
 /** an NCR named: by its number, or by a record it records (its inspection lot) in a sentence or table cell that speaks of an NCR and
  *  neither denies nor only supposes it ("there is no NCR for …", "an NCR would be raised") */
 const NCR_WORD = /\bNCRs?\b|nonconformance/i;
 const DENIES = /\b(no|not|none|without|would|could|should)\b/i;
+/** whether the answer names the NCR `id`: by its number, or through a record the NCR records (`recorded`, e.g. its inspection lot) in a
+ *  piece of text that speaks of an NCR without denying or only supposing it — so a scored NCR fact is a statement, not a mention */
 export function ncrStated(text: string, id: string, recorded: readonly string[] = []): boolean {
   if (idStated(text, id)) return true;
   const pieces = text.split(/\n|\||(?<=[.!?])\s/);
   return pieces.some((piece) => NCR_WORD.test(piece) && !DENIES.test(piece) && recorded.some((r) => idStated(piece, r)));
+}
+// the field that names the article an order makes (article_ref, article_no) — not its text or its group
+const ARTICLE_FIELD = /^article(?:_?(?:ref|no|id|number))?$/i;
+/** the articles the record's entries name, each with the orders that make it; yields after each entry */
+function* ordersByArticle(entries: readonly Entry[], orderOf: (e: Entry) => string | undefined): Generator<void, Map<string, Set<string>>> {
+  const out = new Map<string, Set<string>>();
+  for (const e of entries) {
+    yield;
+    const article = Object.entries(e.data ?? {}).find(([k, v]) => ARTICLE_FIELD.test(k) && typeof v === 'string' && v !== '')?.[1] as string | undefined;
+    const order = article === undefined ? undefined : orderOf(e);
+    if (article === undefined || order === undefined) continue;
+    const orders = out.get(article) ?? new Set<string>();
+    orders.add(order); out.set(article, orders);
+  }
+  return out;
+}
+// an answer leaves out the prefix a system puts before the article's number: at least this many characters of its end name the article
+const ARTICLE_END_MIN = 6;
+const namesArticle = (token: string, article: string): boolean =>
+  token === article || (token.length >= ARTICLE_END_MIN && /\d/.test(token) && article.endsWith(token) && /[^A-Za-z0-9]/.test(article.charAt(article.length - token.length - 1)));
+/** whether an answer names the running order by the article it makes ("the new order is for article 14-1300-036. It has status Running").
+ *  Why: people name an order by its article as well as by its number. The article names the order only when no other order of the record makes
+ *  it; the sentence must speak of an order and of no other article, and it, or the next one that goes on about it ("It …"), must say that
+ *  the order is running */
+function runningOrderByArticle(text: string, order: string, articles: ReadonlyMap<string, ReadonlySet<string>>): boolean {
+  const sentences = text.split(SENTENCE_END);
+  return sentences.some((sentence, i) => {
+    if (!/\border\b/i.test(sentence)) return false;
+    const tokens = [...sentence.matchAll(/[A-Za-z0-9_][A-Za-z0-9_.\-]*[A-Za-z0-9]/g)].map((m) => m[0]);
+    const said = [...articles].filter(([article]) => tokens.some((t) => namesArticle(t, article)));
+    if (said.length !== 1 || said[0]![1].size !== 1 || !said[0]![1].has(order)) return false;
+    const next = sentences[i + 1] ?? '';
+    const about = /^It\b/.test(next) ? `${sentence} ${next}` : sentence;
+    return /\brunning\b/i.test(about) && !DENIES.test(about);
+  });
 }
 /** an ID as an answer writes it: in full, or shortened with … where its start and its end are the ID's (NCR-AUTO-QMLOT-P-…T1947; own
  *  0.7.10 runs 23.11.: both answers shortened the long NCR numbers) — at least six characters of the ID on both sides together */
@@ -457,6 +757,38 @@ export function useCaseSystems(site: { files: { path: string; json: unknown }[];
   const sourcesOfUseCase = site.sources.filter((src) => profilesOfUseCase.has(String(asObject(src.json)['profileRef'] ?? '')));
   return [...new Set(sourcesOfUseCase.map((src) => src.sourceId))].sort();
 }
+
+/** Which field dates a system's records in a period, by the work record specification: `times` names it per information object type
+ *  (the hub reads the period of a work record by the same field). A system whose type has none is not cut by a period.
+ *  @returns source id → field name; empty when the specification is unknown or dates nothing */
+export function recordTimeFields(site: RecordSite, profiles: { profileId: string; json: unknown }[], specId: string): Map<string, string> {
+  const times = asObject(recordSpec(site, specId)['times']);
+  const fields = new Map<string, string>();
+  for (const [sourceId, cls] of classOfSources(site, profiles)) { const field = times[cls]; if (typeof field === 'string') fields.set(sourceId, field); }
+  return fields;
+}
+/** Which systems' records a work record reaches only through dated ones, by the specification's `via` ("the orders the confirmations of the
+ *  period were for"): it holds the ones those name, while the ERP queried by the key gives every one there ever was.
+ *  @returns source id → the dated sources on the way; empty when the specification is unknown or names none */
+export function recordViaSources(site: RecordSite, profiles: { profileId: string; json: unknown }[], specId: string): Map<string, string[]> {
+  const spec = recordSpec(site, specId), dated = recordTimeFields(site, profiles, specId), classes = classOfSources(site, profiles);
+  const via = new Map<string, string[]>();
+  for (const type of Array.isArray(spec['informationObjectTypes']) ? spec['informationObjectTypes'].map(asObject) : []) {
+    // the class right before the type decides: its records are the ones that name it
+    const last = Array.isArray(type['via']) ? type['via'].at(-1) : undefined;
+    const on = [...classes].filter(([id, cls]) => cls === last && dated.has(id)).map(([id]) => id);
+    if (on.length > 0) for (const [id, cls] of classes) if (cls === type['type'] && !dated.has(id)) via.set(id, on);
+  }
+  return via;
+}
+interface RecordSite { files: { path: string; json: unknown }[]; sources: { sourceId: string; json: unknown }[] }
+const asObject = (x: unknown): Record<string, unknown> => (typeof x === 'object' && x !== null ? (x as Record<string, unknown>) : {});
+const recordSpec = (site: RecordSite, specId: string) => asObject(site.files.find((f) => asObject(f.json)['workRecordSpecificationID'] === specId)?.json);
+/** the class of each source's records, by its profile */
+const classOfSources = (site: RecordSite, profiles: { profileId: string; json: unknown }[]): Map<string, string> => new Map(site.sources.flatMap((src) => {
+  const profile = profiles.find((p) => p.profileId === asObject(src.json)['profileRef']);
+  return profile === undefined ? [] : [[src.sourceId, String(asObject(profile.json)['kgNodeLabel'] ?? profile.profileId.replace(/^SMProfile-/, ''))] as const];
+}));
 
 /** The export lane's notes file: one line per system saying how its export was pulled and how many rows it gave, so the answer can tell
  *  "not pulled" from "pulled, nothing found". A system whose pull gave no rows has no csv file, and its line says so. With no system at

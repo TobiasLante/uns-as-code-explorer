@@ -708,7 +708,7 @@ body.xmas .bar::after { bottom: 2px; }
 #compare-stage .lane { box-shadow: none; }
 #compare-stage .lane::before, #compare-stage .lane::after { display: none; }
 #compare-stage .lane-tools { padding: 6px 16px 0; }
-#compare-stage .lane-tools .pill { font-size: 11px; padding: 2px 8px; }
+#compare-stage .lane-tools .pill { display: block; font-size: 11px; padding: 2px 8px; }
 #compare-stage .lane-tools .pill i { display: none; }
 #compare-stage .vs { font-size: 11px; }
 #compare-stage .stage-qfull { display: none !important; }   /* owner 21.11.: the question once, not twice */
@@ -749,8 +749,10 @@ body.xmas #compare-stage .stage-verdict { position: relative; }
 #wn-title:focus { outline: none; }
 /* 0.2.23-rc2 (Windows tester .100, 24.11.2026: at a window ~1000 px wide the header's tabs ran 26 px past the edge — the whole page scrolled
    sideways and cut the logo): narrower, the edition badge drops its date and the tabs close up; narrower still, the tabs take their own row */
-@media (max-width: 1180px) { .edition span { display: none; } .tabs { margin-left: 8px; gap: 2px; } .tabs button { padding: 6px 7px; } }
-@media (max-width: 940px) { .bar { flex-wrap: wrap; row-gap: 4px; } .tabs { order: 9; flex-basis: 100%; margin-left: 0; overflow-x: auto; } }
+@media (max-width: 1280px) { .edition span { display: none; } .tabs { margin-left: 8px; gap: 2px; } .tabs button { padding: 6px 7px; } }
+/* the status line needs ~260 px for the key, the broker, the topics and the model on its two lines; beside the tabs a window of 1008 px
+   left it 120, and the broker's name was cut in the middle */
+@media (max-width: 1140px) { .edition span { display: inline; } .bar { flex-wrap: wrap; row-gap: 4px; } .tabs { order: 9; flex-basis: 100%; margin-left: 0; overflow-x: auto; } }
 
 /* 0.3.0 view D (approved canvas, board D-all): the classes in three layers; picked = orange, connected = orange outline, the rest faded */
 #mx-canvas:has(.lx-band) { display: flex; flex-direction: column; gap: 10px; padding: 4px 2px; }

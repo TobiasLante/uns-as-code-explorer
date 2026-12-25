@@ -1,7 +1,6 @@
-// 0.3.1 update 3 — the REAL path (owner 02.12.2026: "die echte zertifizierung im test anzurufen ist dir wohl nicht in den sinn gekommen";
-// the laptop: "connection closed (CERT_HAS_EXPIRED)" — Node's TLS refuses a chain the browser accepts). The Electron main process itself,
-// a company root only in the browser's store (Chromium: NSS on Linux; the laptop: Windows store), NOT in Node's. Node's chain check fails
-// on its own; the browser's verdict (net-route.ts useBrowserVerdict + the session's verify proc, as main.ts wires it) decides. Prints:
+// Smoke test: runs the real Electron main process against a broker whose company root CA is only in Chromium's store, not in Node's.
+// It proves that the browser's verdict (net-route.ts useBrowserVerdict) lets Node connect, and that a different certificate for the same
+// host stays refused. Prints:
 //   before   the websocket before the browser saw the host: refused (Node's reason)
 //   verify   Chromium's verdict for the host: net::OK
 //   after    the websocket after: open

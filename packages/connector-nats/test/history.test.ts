@@ -10,6 +10,7 @@ import { connect } from 'nats';
 import type { JetStreamClient, JetStreamManager, NatsConnection } from 'nats';
 import type { Message } from '@uns-explorer/core';
 import { createNatsConnector, NATS_HISTORY_LIMIT } from '../src/index.ts';
+import { natsReady } from './nats-ready.ts';
 
 const IMAGE = 'nats:2.10-alpine';
 const hubRoot = join(import.meta.dirname, '..', '..', '..', 'fixtures', 'hub');
@@ -24,7 +25,7 @@ async function server(): Promise<{ url: string; pub: NatsConnection; js: JetStre
   const id = sh('docker', ['run', '-d', '--rm', '-p', '127.0.0.1::4222', IMAGE, '-js']);
   containers.push(id);
   const port = sh('docker', ['port', id, '4222']).split('\n')[0]!.split(':').at(-1)!;
-  for (let i = 0; i < 50 && !sh('docker', ['logs', id]).includes('Server is ready'); i++) await wait(100);
+  await natsReady(id);
   const url = `127.0.0.1:${port}`;
   const pub = await connect({ servers: url });
   return { url, pub, js: pub.jetstream(), jsm: await pub.jetstreamManager() };
@@ -168,7 +169,7 @@ test('only streams: a server without JetStream still delivers live messages, wit
   const id = sh('docker', ['run', '-d', '--rm', '-p', '127.0.0.1::4222', IMAGE]);
   containers.push(id);
   const port = sh('docker', ['port', id, '4222']).split('\n')[0]!.split(':').at(-1)!;
-  for (let i = 0; i < 50 && !sh('docker', ['logs', id]).includes('Server is ready'); i++) await wait(100);
+  await natsReady(id);
   const c = createNatsConnector();
   await c.connect({ url: `nats://127.0.0.1:${port}` });
   const got: Message[] = [];

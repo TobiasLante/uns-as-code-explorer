@@ -1,5 +1,6 @@
-// generated 27.11.2026 from the approved canvas (board D, owner "canvas freigegeben"): every class of osf-schemas next 85d44789 and its group.
-// Until the model names each class's layer itself (0.3.0 P1), this table decides; a class not in it goes to "New in the model" of its domain's layer.
+// Maps each profile id of the osf-schemas model (snapshot of commit 85d44789) to its layout group.
+// The schema carries no layer information, so this table is the single source of the grouping.
+// A class missing here goes to "New in the model" of its domain's layer. Update the table when the schema gains classes.
 export const LAYER_GROUP_OF: Readonly<Record<string, string>> = {
   // wr
   'SMProfile-WorkRecord': 'wr',

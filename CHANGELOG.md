@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.3.8 (2026-12-25)
+
+- Compare, machine that stopped: the note "the work record holds 15 of the 41 production orders" was wrong. The work record holds the orders
+  that ran in the period asked for; the app compared it with every order the machine ever had. It now compares the same period.
+- Compare, evaluation: the decisions of the inspection lots count as stated when an answer breaks down all lots of the order ("152 inspection
+  lots: 132 accepted, 11 rework, 9 rejected"), also when another row counts a part of them. An answer that says which one of several
+  inspection lots names the lot in question has stated their number.
+- Gaps: while the broker is still being read, a source not seen yet is a note, no longer a red "IT sources send nothing".
+
+## 0.3.7 (2026-12-25)
+- **The evaluation reads an answer more fairly.** A lot named with its decision counts, also when the same answer breaks down the inspections of
+  the whole order. A machine an answer only guesses ("probably sgm-01") no longer counts as named.
+- **The morning report's work record says what it is.** A site's record holds questions for the whole site and no single records; an answer
+  took that for "came back empty".
+- **The window no longer freezes while the records of a large plant are loaded and sorted.**
+- **Tool names that do not fit end with "…"** instead of in the middle of a letter, and the badge names the day the Special Edition ends in a
+  narrow window too.
+- **A busy plant hub is named in plain words** in the preparation line.
+- Everything of 0.3.6 (below), which was not published on its own.
+
+## 0.3.6 (2026-12-24)
+- **The breakdown question compares the same 48 hours on both sides.** The ERP queried by the machine also gives the confirmations after the
+  stop; they were counted as missing from the work record, and the page said the record was not whole. The export recipe now names both
+  numbers.
+- **The order a machine stopped on is the one that ran before the stop,** not the next order that started half an hour later. The question
+  now asks for its order number.
+  An answer that names the running order by its article ("the new order is for article …, status Running") counts as well.
+- **The morning report's period is read to its end on a busy broker.** One request the broker answered too late ended the read with no
+  records; it is now taken up again where it stopped.
+- **The window no longer freezes for a second while the exports are written** to a busy disk.
+- **The status line at the top right is shown whole in a narrow window;** the broker's name was cut at the edge.
+- **An answer begins with its short answer.** A sentence about the work itself before it is left out.
+- An export file that cannot be opened no longer leaves an empty folder behind.
+- 0.3.5 was not published; its changes are in this version.
+
+## 0.3.5 (2026-12-24)
+- **The model's gaps belong to the broker you are connected to.** After connecting to another broker or loading another model, Claude's
+  `model_gaps` could still give the gaps of the one before, for up to two minutes. The Gaps tab and Claude now share one result, and it
+  is dropped with the connection.
+- **"The broker is full" is shown again when the server closes the connection at once.** A server that refuses a login gives its reason
+  and closes; when the close arrived first, the app showed only "read ECONNRESET". It now asks the server once more and shows the reason.
+- **The evaluation of a Compare reads the answers more exactly.** A rate or a share beside the word ("5 of 12") no longer cancels a
+  decision count that was stated correctly; a small number counts only beside its noun, not anywhere in the text; an ID that stands in the
+  files a side was given is no longer called made up.
+- **The 8D question asks for everything that is scored:** the decisions of the inspection lots and the good and scrap totals.
+- **The answers to your questions stay yours.** The app now receives the broker's answers under the name of its own access key, so a broker
+  can keep each visitor from reading the answers meant for another. A broker that shows a visitor only the plant's subjects is read as well.
+- **A short outage during the first scan no longer leaves the plant empty.** The app asks for the broker's streams again instead of
+  ending the scan with nothing read.
+- **The check of both Compare answers no longer holds the window** on a large work record; it now runs in short steps.
+- **A comparison that fails while it writes a large export** (a full disk) no longer leaves the half-written file and an open file behind.
+- **Build tools and one library updated** to close known advisories.
+- 0.3.4 was not published; its changes are in this version.
+
 ## 0.3.3 (2026-12-07)
 - **Compare no longer holds the app on large orders.** Preparing an 8D order, following an order through its job orders, lots and
   inspection lots, and reading the machine keys of a session went through every record in one pass; on the demo broker that held the

@@ -17,13 +17,15 @@ import { APP_PAGE, APP_SCHEME, appFileFor, contentTypeOf, denyAllPermissions, ex
 // files, not the disk. Standard + secure: an origin of its own (the page's localStorage), a secure context.
 protocol.registerSchemesAsPrivileged([{ scheme: APP_SCHEME, privileges: { standard: true, secure: true } }]);
 
-// 02.12.2026 company networks: the system's certificate store (a company's TLS inspection puts its root there) and, before each outgoing
+// Company networks: the system's certificate store (a company's TLS inspection puts its root there) and, before each outgoing
 // connection, the route the system gives that URL (Windows proxy settings, PAC, bypass list) — as a browser does (net-route.ts)
 trustSystemCertificates();
-// 0.3.1 update: the chains the browser validated (net::OK), per host — Node's websocket and fetch then trust what Chromium trusts
+// Chains Chromium validated (net::OK) per host; Node's websocket and fetch add them to their trust list
 const validated = new Map<string, string[]>();
-// 0.3.1 update 3: the server certificate Chromium validated (net::OK) per host — Node takes a connection its own chain check refuses only for it
+// Leaf fingerprint Chromium validated per host; Node accepts a failed chain check only for this certificate
 const leafOf = new Map<string, string>();
+// The chain walk below goes from the leaf up through issuerCert and stops at 10 certificates (a guard against a looping issuer chain) or
+// at a self-issued root (its issuerCert is itself), so the root is the last entry. A leaf that is not a PEM gets no fingerprint, so no verdict.
 void app.whenReady().then(() => session.defaultSession.setCertificateVerifyProc((req, done) => {
   if (req.verificationResult === 'net::OK') { const chain: string[] = []; for (let c: Electron.Certificate | undefined = req.validatedCertificate; c !== undefined && chain.length < 10; c = c.issuerCert === c ? undefined : c.issuerCert) chain.push(c.data); validated.set(req.hostname, chain); try { leafOf.set(req.hostname, fingerprintOf(req.certificate.data)); } catch { /* not a PEM: no verdict for it */ } }
   done(-3);   // Chromium's own verdict stands
@@ -31,7 +33,7 @@ void app.whenReady().then(() => session.defaultSession.setCertificateVerifyProc(
 // the browser looks at a host now (Chromium's network stack; its verify proc above records what it validated)
 const probe = (url: string) => app.whenReady().then(() => net.fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(10000) }));
 const browserTrust = createBrowserTrust(probe, (host) => validated.get(host));
-// 0.3.2 (owner 03.12.2026: after 2 hours — the reconnect of the demo key — refused until a restart): the browser's verdict is asked again
+// A long-running session must not stay refused after a certificate changes (e.g. a reconnect): the browser's verdict is asked again
 // when it does not vouch for the certificate the host shows now, and it holds through the system's proxy too (net-route.ts wireMainNet)
 const netRoute = wireMainNet({
   resolve: async (url) => { await app.whenReady(); return session.defaultSession.resolveProxy(url); },
@@ -42,7 +44,7 @@ const netRoute = wireMainNet({
 // the settings in the app's profile; secrets only through the OS keychain — on Linux not the plain-text fallback
 const handlers = createHandlers({
   netRoute,
-  // 0.3.2 (owner's laptop: Windows reached the key service, 0.3.1's Node fetch did not): the activation and the update check go the
+  // Node's fetch can fail where the browser's network stack works (Windows): the activation and the update check go the
   // browser's way — Electron's net.fetch is Chrome's network stack (the Windows certificate store, the proxy and its sign-in)
   fetcher: (...a: Parameters<typeof fetch>) => app.whenReady().then(() => net.fetch(String(a[0]), a[1])),
   settingsFile: join(app.getPath('userData'), 'settings.json'),

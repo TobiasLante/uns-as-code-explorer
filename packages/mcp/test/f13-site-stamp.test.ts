@@ -69,7 +69,7 @@ test('J1 J3 site-stamped confirmations count for their machine by reference', ()
 test('J2 an envelope that is the machine still joins (element)', () => {
   const one = bde().find((r) => r.data['machine_ref'] === 'sgm-15')!;
   const eid = (createUnsContext((() => { const s = createSession({ connector: {} as Connector, decoders: [jsonDecoder], separator: '.' }); s.setModel(model, 'werk1'); return s; })(), REF).resolveName('sgm-15').result as { elementId: string }).elementId;
-  const j = ctxWith({ id: one.id, elementId: eid }).joinedRecords('sgm-15', { limit: 50 }).result as JR & { groups: { profileId: string; records: { id: string; how: string }[] }[] };
+  const j = ctxWith({ id: one.id, elementId: eid }).joinedRecords('sgm-15', { limit: 50 }).result as Omit<JR, 'groups'> & { groups: { profileId: string; records: { id: string; how: string }[] }[] };
   const hit = j.groups.flatMap((g) => g.records).find((r) => r.id === one.id);
   assert.equal(hit?.how, 'element');
 });

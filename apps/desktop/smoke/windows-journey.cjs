@@ -75,15 +75,26 @@ const dialogOpen = (id) => page.evaluate((i) => document.getElementById(i)?.open
     });
     // a notice can open late (the demo's end comes after the What's new): a person reads it and clicks OK before going on — so before each
     // later step every open notice is closed, as a person would (QA rc5 run: the demo-end notice stayed and covered all later clicks)
+    // the 300 ms after a click give the dialog's close time to finish, so the next click does not hit a half-closed dialog
     const closeNotices = async () => { for (const id of ['whatsnew', 'demo-notice']) { if (await dialogOpen(id)) { await page.click(id === 'whatsnew' ? '#wn-close' : '#dn-close').catch(() => undefined); await wait(300); } } };
     await closeNotices();
     await step('whats-new-closed', async () => ({ ok: !(await dialogOpen('whatsnew')) }));
     await step('demo-end-from-issuer', async () => {
       const ed = ((await page.textContent('#edition').catch(() => '')) ?? '').trim();
       const m = ed.match(/until (\d{1,2} \w{3} \d{4})/);
-      const days = m ? (Date.parse(m[1] + ' 12:00 UTC') - Date.now()) / 86400e3 : -1;
-      return { ok: days >= 7, badge: ed, daysAhead: Math.round(days) };
+      const day = m ? new Date(m[1] + ' 12:00 UTC').toISOString().slice(0, 10) : '';
+      // the end the issuer gave with the activation, as the app keeps it — compared as it is: "at least 7 days ahead" failed every
+      // download in the demo's last week. Never the key's own day (today) and never the older profile's end
+      let issued = '';
+      try { issued = JSON.parse(fs.readFileSync(path.join(prof, 'settings.json'), 'utf8')).demoEnd ?? ''; } catch { /* no settings: not ok */ }
+      return { ok: day !== '' && day === issued && day !== '2026-11-27' && Date.parse(day + 'T23:59:59Z') >= Date.now(), badge: ed, issued };
     });
+    // the status line shows each of its parts whole (QA v0.3.5: "nats-demo.uns-as-cc" ended at the window's edge)
+    await step('status-line-whole', async () => page.evaluate(() => {
+      const box = document.getElementById('status').getBoundingClientRect();
+      const cut = [...document.querySelectorAll('#status .status-part')].filter((x) => { const r = x.getBoundingClientRect(); return r.right > box.right + 1 || r.left < box.left - 1 || r.bottom > box.bottom + 2; }).map((x) => x.textContent);
+      return { ok: cut.length === 0, cut, width: Math.round(box.width), window: innerWidth };
+    }));
     await step('model-over-broker', async () => {
       let st = '';
       for (let i = 0; i < 60; i++) { st = (await page.textContent('#status').catch(() => '')) ?? ''; if (/model UNS-as-Code \(werk1\)/.test(st)) break; await wait(2000); }

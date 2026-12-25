@@ -12,6 +12,7 @@ export function recordGaps(input: RecordGapInput): Gap[] {
 /** 0.3.0 (QA compare runs 27.11.2026, profiled: the gaps over ~250 k records held the app's main process 4–6 s while Compare ran): the same
  *  gaps, with the event loop let through every 500 records (each walks its links) */
 export async function recordGapsAsync(input: RecordGapInput): Promise<Gap[]> {
+  await input.index.settle?.();
   const g = recordGapSteps(input);
   for (let r = g.next(); ; r = g.next()) { if (r.done === true) return r.value; await new Promise<void>((ok) => setImmediate(ok)); }
 }

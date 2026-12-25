@@ -1,7 +1,7 @@
-import { closeSync, copyFileSync, mkdtempSync, openSync, writeFileSync, writeSync } from 'node:fs';
-import { copyFile, writeFile } from 'node:fs/promises';
+import { copyFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFile, mkdtemp, open, writeFile, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 // 0.2.19 (18.11.2026, owner: "einmal die skills ohne unsac laufen lassen und einmal mit" · "bereite alles plug&play … vor"): the compare
 // card of the MCP / Claude tab. With the plant context off, Anthropic's Claude for Manufacturing skills work on what a plant has today —
 // the systems' raw exports; with it on, unsac-context adds the model and the joins. Both come from what the app has loaded: the records
@@ -10,7 +10,7 @@ import type { Session } from '@uns-explorer/session';
 import type { JsonObject, Model, ModelFile, Site } from '@uns-explorer/model-git';
 import { alternativesOf, instanceAt } from '@uns-explorer/model-git';
 import { isItSource } from '@uns-explorer/gaps';
-import { decideJoinField, joinFields } from '@uns-explorer/views';
+import { decideJoinField, drainAsync, joinFields } from '@uns-explorer/views';
 import type { CompareQuestion } from './api.ts';
 
 /** an export file: its text, or (a large one, never held in memory) the path of a file it was written to on disk */
@@ -47,6 +47,28 @@ export function recordRequest(spec: { spec: string; anchorType: string }, anchor
   return { spec: spec.spec, anchor: { type: spec.anchorType, id: anchorId }, ...(w !== undefined ? { from: w.from, to: w.to } : {}) };
 }
 const breathe = () => new Promise<void>((r) => setImmediate(r));
+/** The records in the order of their ids, as a pass that yields between pieces of work (drain, drainAsync). A source's records arrive in no
+ *  order of their ids, and one sort of a quarter of a million of them held the window for up to a second on a slow computer: so they are
+ *  sorted in pieces of BREATHE_ROWS, and the sorted pieces merged two by two. Records of the same id keep their order. */
+export function* sortByIdSteps<R extends { id: string }>(recs: readonly R[]): Generator<void, R[]> {
+  let from: R[] = [];
+  for (let i = 0; i < recs.length; i += BREATHE_ROWS) {
+    for (const r of recs.slice(i, i + BREATHE_ROWS).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) from.push(r);
+    yield;
+  }
+  for (let size = BREATHE_ROWS; size < from.length; size *= 2) {
+    const to: R[] = [];
+    for (let left = 0; left < from.length; left += 2 * size) {
+      const mid = Math.min(left + size, from.length), end = Math.min(left + 2 * size, from.length);
+      for (let a = left, b = mid; a < mid || b < end;) {
+        to.push(b >= end || (a < mid && from[a]!.id <= from[b]!.id) ? from[a++]! : from[b++]!);
+        if (to.length % BREATHE_ROWS === 0) yield;
+      }
+    }
+    from = to;
+  }
+  return from;
+}
 /** csv() for a large file: the event loop is let through every BREATHE_ROWS rows, so the app does not stall while Compare prepares */
 export async function csvAsync(head: string[], rows: Iterable<unknown[]>): Promise<string> {
   const lines = [head.map(csvCell).join(',')];
@@ -55,6 +77,57 @@ export async function csvAsync(head: string[], rows: Iterable<unknown[]>): Promi
 }
 /** one record of the session's record index, as `session.records().all()` gives it */
 export type SessionRecord = ReturnType<NonNullable<ReturnType<Session['records']>>['all']>[number];
+type ExtraRecord = { sourceId: string; id: string; data?: unknown; load?: () => string; receivedAt: number };
+
+/** the session's records with the period records of `extra` merged in: per source and id the newer version wins. The event loop is let through while it runs. */
+async function mergeExtra<R extends { sourceId: string; id: string; receivedAt: number }>(recs: R[], extra: Iterable<ExtraRecord>): Promise<R[]> {
+  const by = new Map<string, R>();
+  let n = 0;
+  for (const r of recs) { by.set(`${r.sourceId}\u0000${r.id}`, r); if (++n % BREATHE_ROWS === 0) await breathe(); }
+  for (const x of extra) {
+    const k = `${x.sourceId}\u0000${x.id}`, had = by.get(k);
+    if (had === undefined || had.receivedAt <= x.receivedAt) {
+      // the newer version replaces the older one; its data come either inline or as text read from disk (load), never both.
+      // A period record new to the session (the most) is taken as it comes, without a copy.
+      if (had === undefined) by.set(k, x as unknown as R);
+      else {
+        const rest = { ...(had as Record<string, unknown>) }; delete rest['data'];
+        by.set(k, { ...rest, sourceId: x.sourceId, id: x.id, ...(x.load !== undefined ? { load: x.load } : { data: x.data }), receivedAt: x.receivedAt } as unknown as R);
+      }
+    }
+    if (++n % BREATHE_ROWS === 0) await breathe();
+  }
+  return [...by.values()];
+}
+
+/** the export files that lie on disk, removed with their folder */
+function dropFiles(files: readonly ExportFile[]): void {
+  for (const f of files) if (f.path !== undefined) rmSync(dirname(f.path), { recursive: true, force: true });
+}
+
+/** the lines of one source, written to an open file in batches */
+async function writeLines<R>(to: FileHandle, mine: R[], head: string[], rowOf: (d: Record<string, unknown>) => unknown[], recordData: (r: R) => Record<string, unknown>): Promise<void> {
+  let buf: string[] = [head.map(csvCell).join(',')];
+  // written off the main thread: a busy disk held a synchronous write, and with it the window, for over a second
+  const flush = async (): Promise<void> => { const text = buf.join('\r\n') + '\r\n'; buf = []; await to.appendFile(text); };
+  for (const r of mine) { buf.push(rowOf(recordData(r)).map(csvCell).join(',')); if (buf.length >= BREATHE_ROWS) { await flush(); await breathe(); } }
+  if (buf.length > 0) await flush();
+}
+
+/** one source's raw export file, line by line (one record's object at a time); a large source goes straight to a file on disk in batches of lines */
+async function plainExport<R>(sourceId: string, mine: R[], head: string[], rowOf: (d: Record<string, unknown>) => unknown[], recordData: (r: R) => Record<string, unknown>): Promise<ExportFile> {
+  if (mine.length >= EXPORT_ON_DISK_ROWS) {
+    const file: ExportFile = { name: fileOf(sourceId), rows: mine.length, text: '', path: join(await mkdtemp(join(tmpdir(), 'ux-export-')), fileOf(sourceId)) };
+    let to: FileHandle | undefined, whole = false;
+    // a full disk, or a file that cannot be opened: no open file, no half copy, no empty folder — closed first, Windows removes no open file
+    try { to = await open(file.path!, 'w'); await writeLines(to, mine, head, rowOf, recordData); whole = true; } finally { await to?.close(); if (!whole) dropFiles([file]); }
+    return file;
+  }
+  const lines = [head.map(csvCell).join(',')];
+  for (const r of mine) { lines.push(rowOf(recordData(r)).map(csvCell).join(',')); if (lines.length % BREATHE_ROWS === 0) await breathe(); }
+  return { name: fileOf(sourceId), rows: mine.length, text: lines.join('\r\n') + '\r\n' };
+}
+
 /** the raw exports: per IT source of the site that holds records, "<sourceId>.csv" — the record's own data fields (the broker's names, the
  *  values as the system sent them), one row per record (its newest state); and machine-signals.csv — the machine topics with their last
  *  value. Never a joined or resolved column. This is Compare's left side; a source with many rows is written to a file on disk row by row
@@ -62,8 +135,18 @@ export type SessionRecord = ReturnType<NonNullable<ReturnType<Session['records']
  *  `snapshot`: the session's records taken once by the caller, so that the other Compare lane reads the same state; without it the
  *  session's records as they are now. */
 export async function systemExports(session: Session, model: Model, siteName: string, link?: Linker, extra?: Iterable<{ sourceId: string; id: string; data?: unknown; load?: () => string; receivedAt: number }>, snapshot?: readonly SessionRecord[]): Promise<ExportFile[]> {
+  const out: ExportFile[] = [];
+  try { await collectExports(out, session, model, siteName, link, extra, snapshot); } catch (e) {
+    dropFiles(out);   // the caller gets no list: nobody else removes them
+    throw e;
+  }
+  return out;
+}
+
+/** the export files of systemExports, added to `out` as they are written */
+async function collectExports(out: ExportFile[], session: Session, model: Model, siteName: string, link?: Linker, extra?: Iterable<{ sourceId: string; id: string; data?: unknown; load?: () => string; receivedAt: number }>, snapshot?: readonly SessionRecord[]): Promise<void> {
   const site = model.sites.find((x) => x.name === siteName);
-  if (site === undefined) return [];
+  if (site === undefined) return;
   // 0.2.23-rc1: `extra` = records a comparison read for its period without keeping them in the session — merged in, the newer version wins
   // an extra record may come as its JSON text — parsed only while its source's file is written,
   // and never all sources' records as objects at once
@@ -71,31 +154,12 @@ export async function systemExports(session: Session, model: Model, siteName: st
   // the records as the caller took them once for both Compare lanes (else the session as it is now): read twice from the live session,
   // a record that changed in between gave the two lanes two different figures
   let recs: (Rec | (Omit<Rec, 'data'> & { data?: unknown; load?: () => string }))[] = snapshot !== undefined ? [...snapshot] : session.records()?.all() ?? [];
-  if (extra !== undefined) {
-    const by = new Map<string, (typeof recs)[number]>();
-    let n = 0;
-    for (const r of recs) { by.set(`${r.sourceId}\u0000${r.id}`, r); if (++n % BREATHE_ROWS === 0) await breathe(); }
-    for (const x of extra) {
-      const k = `${x.sourceId}\u0000${x.id}`, had = by.get(k);
-      if (had === undefined || had.receivedAt <= x.receivedAt) {
-        // the newer version replaces the older one; its data come either inline or as text read from disk (load), never both.
-        // A period record new to the session (the most) is taken as it comes, without a copy.
-        if (had === undefined) by.set(k, x as (typeof recs)[number]);
-        else {
-          const rest = { ...(had as Record<string, unknown>) }; delete rest['data'];
-          by.set(k, { ...rest, sourceId: x.sourceId, id: x.id, ...(x.load !== undefined ? { load: x.load } : { data: x.data }), receivedAt: x.receivedAt } as (typeof recs)[number]);
-        }
-      }
-      if (++n % BREATHE_ROWS === 0) await breathe();
-    }
-    recs = [...by.values()];
-  }
+  if (extra !== undefined) recs = await mergeExtra(recs, extra);
   // a record's data: kept inline, or read back from the period file on disk only now, while its source's file is written
   const recordData = (r: (typeof recs)[number]): Record<string, unknown> => {
     if ('load' in r && r.load !== undefined) return JSON.parse(r.load()) as Record<string, unknown>;
     return r.data as Record<string, unknown>;
   };
-  const out: ExportFile[] = [];
   const linked: LinkedSource[] = [];
   // the records of each source, grouped once (README run 19.11.: per-source filtering over ~200 k records stalled the main process)
   const bySource = new Map<string, typeof recs>();
@@ -103,7 +167,7 @@ export async function systemExports(session: Session, model: Model, siteName: st
   for (const r of recs) { const l = bySource.get(r.sourceId); if (l === undefined) bySource.set(r.sourceId, [r]); else l.push(r); if (++g % BREATHE_ROWS === 0) await breathe(); }
   recs = [];
   for (const src of site.sources.filter((x) => isItSource(model, x))) {
-    const mine = (bySource.get(src.sourceId) ?? []).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const mine = await drainAsync(sortByIdSteps(bySource.get(src.sourceId) ?? []));
     if (mine.length === 0) continue;
     const keys = new Set<string>();
     let n = 0;
@@ -113,21 +177,7 @@ export async function systemExports(session: Session, model: Model, siteName: st
     // 0.2.20 A3 (the bridge): a source with an equipment field per the model gets element_id and element_how next to its raw columns
     const fields = link !== undefined ? joinFields(model, siteName, src.sourceId) : [];
     if (link === undefined || fields.length === 0) {
-      // the file line by line: one record's object at a time
-      if (mine.length >= EXPORT_ON_DISK_ROWS) {
-        // a large source straight to a file on disk, in batches of lines
-        const path = join(mkdtempSync(join(tmpdir(), 'ux-export-')), fileOf(src.sourceId));
-        const fd = openSync(path, 'w');
-        let buf: string[] = [head.map(csvCell).join(',')];
-        for (const r of mine) { buf.push(rowOf(recordData(r)).map(csvCell).join(',')); if (buf.length >= BREATHE_ROWS) { writeSync(fd, buf.join('\r\n') + '\r\n'); buf = []; await breathe(); } }
-        if (buf.length > 0) writeSync(fd, buf.join('\r\n') + '\r\n');
-        closeSync(fd);
-        out.push({ name: fileOf(src.sourceId), rows: mine.length, text: '', path });
-        continue;
-      }
-      const lines = [head.map(csvCell).join(',')];
-      for (const r of mine) { lines.push(rowOf(recordData(r)).map(csvCell).join(',')); if (lines.length % BREATHE_ROWS === 0) await breathe(); }
-      out.push({ name: fileOf(src.sourceId), rows: mine.length, text: lines.join('\r\n') + '\r\n' });
+      out.push(await plainExport(src.sourceId, mine, head, rowOf, recordData));
       continue;
     }
     const raw = mine.map((r) => rowOf(recordData(r)));
@@ -161,7 +211,6 @@ export async function systemExports(session: Session, model: Model, siteName: st
   }
   if (!sorted) rows.sort((a, b) => ((a[0] as string) < (b[0] as string) ? -1 : (a[0] as string) > (b[0] as string) ? 1 : 0));
   out.push({ name: 'machine-signals.csv', rows: rows.length, text: await csvAsync(['topic', 'signal', 'last_value', 'received'], rows) });
-  return out;
 }
 
 /** 0.2.20 A3: how element_id of a record was found — the envelope's element_id (element), the source's edge to equipment through the
@@ -278,6 +327,8 @@ export function referencesTo(model: Model, site: Site, label: string): { fields:
 export async function compareQuestions(session: Session | undefined, model: Model, siteName: string): Promise<CompareQuestion[]> {
   const site = model.sites.find((x) => x.name === siteName);
   if (site === undefined) return [];
+  // the page asks for the questions right after the scan, when the records are not in order yet
+  await session?.records()?.settle?.();
   const recs = session?.records()?.all() ?? [];
   // 0.3.0 (QA compare runs 27.11.2026, profiled: these questions — asked by the page once a minute and at every Run both — held the main
   // process 3–7 s over ~250 k records and ~270 k topics, again and again while Compare answered): every pass over the records and the
@@ -410,11 +461,11 @@ export async function compareQuestions(session: Session | undefined, model: Mode
   const nothing = 'nothing invented: what the data does not hold is named as unknown';
   const q: CompareQuestion[] = [];
   if (order !== undefined) q.push({
-    // the evaluation scores the NCRs that record the order's lots (factCheck); the question asks for them too, so no answer is marked down for
-    // what it was not asked
+    // the question asks for everything the evaluation scores of an order (factCheck): its machines, lots, inspection lots and their decisions,
+    // NCRs, the good and scrap parts of its confirmations — so no answer is marked down for what it was not asked
     id: '8d', skill: 'root-cause-capa', anchor: { tool: 'orderContext', args: { order } },
-    de: `Erstelle einen 8D-Bericht (D2–D4) für den Auftrag ${order}: Auf welchen Maschinen lief er tatsächlich, welche Chargen, Prüflose und Abweichungsberichte (NCR) gehören dazu?`,
-    en: `Write an 8D report (D2–D4) for order ${order}: which machines did it actually run on, which lots, inspection lots and nonconformance reports (NCRs) belong to it?`,
+    de: `Erstelle einen 8D-Bericht (D2–D4) für den Auftrag ${order}: Auf welchen Maschinen lief er tatsächlich, welche Chargen, Prüflose (mit ihren Entscheiden) und Abweichungsberichte (NCR) gehören dazu, und wie viele Gut- und Ausschussteile wurden dafür insgesamt zurückgemeldet?`,
+    en: `Write an 8D report (D2–D4) for order ${order}: which machines did it actually run on, which lots, inspection lots (with their decisions) and nonconformance reports (NCRs) belong to it, and how many good and scrap parts do its confirmations add up to?`,
     check: ['the actual machines from the confirmations, not only the machine in the order header', 'ERP machine names shown as the plant\'s machines, with the mapping file',
       'inspection lots matched by value only are marked as such (no model relation)', nothing],
   });
@@ -440,10 +491,10 @@ export async function compareQuestions(session: Session | undefined, model: Mode
   const window = { from: new Date(windowEnd - BREAKDOWN_WINDOW_MS).toISOString(), to: new Date(windowEnd).toISOString() };
   if (asked !== undefined) q.push({
     id: 'breakdown', skill: 'breakdown-diagnosis', anchor: { tool: 'joinedRecords', args: { element: asked.alias } }, window,
-    de: down !== undefined ? `Die Maschine ${asked.alias} steht (Status ${stopped![1].value}). Diagnose aus den 48 Stunden vor dem Stillstand (${window.from} bis ${window.to}): letzte Signale, laufender Auftrag, Grenzwerte — was ist die wahrscheinliche Ursache?`
-      : `Prüfe die Maschine ${asked.alias}: läuft sie in den letzten 48 Stunden (${window.from} bis ${window.to}), was sagen die letzten Signale, der laufende Auftrag und die Grenzwerte — gibt es Anzeichen für eine Störung?`,
-    en: down !== undefined ? `Machine ${asked.alias} has stopped (status ${stopped![1].value}). Diagnose it from the 48 hours before the stop (${window.from} to ${window.to}): last signals, the running order, its limits — what is the likely cause?`
-      : `Check machine ${asked.alias}: is it running in the last 48 hours (${window.from} to ${window.to}), what do its last signals, the running order and its limits say — any sign of a fault?`,
+    de: down !== undefined ? `Die Maschine ${asked.alias} steht (Status ${stopped![1].value}). Diagnose aus den 48 Stunden vor dem Stillstand (${window.from} bis ${window.to}): letzte Signale, laufender Auftrag (mit Auftragsnummer), Grenzwerte — was ist die wahrscheinliche Ursache?`
+      : `Prüfe die Maschine ${asked.alias}: läuft sie in den letzten 48 Stunden (${window.from} bis ${window.to}), was sagen die letzten Signale, der laufende Auftrag (mit Auftragsnummer) und die Grenzwerte — gibt es Anzeichen für eine Störung?`,
+    en: down !== undefined ? `Machine ${asked.alias} has stopped (status ${stopped![1].value}). Diagnose it from the 48 hours before the stop (${window.from} to ${window.to}): last signals, the running order (with its order number), its limits — what is the likely cause?`
+      : `Check machine ${asked.alias}: is it running in the last 48 hours (${window.from} to ${window.to}), what do its last signals, the running order (with its order number) and its limits say — any sign of a fault?`,
     check: [`${asked.alias} shown as ${asked.machine}${identity !== undefined ? ` with the mapping file ${identity.path}` : ''}`, 'the last machine signals with their time',
       'plan (job order) and actual (confirmation) kept apart', 'limits from the recipe / machine settings with their source', nothing],
   });

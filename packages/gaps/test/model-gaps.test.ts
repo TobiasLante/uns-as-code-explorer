@@ -74,7 +74,11 @@ for (const d of readdirSync(hubRoot).sort()) {
     assert.deepEqual(by('not-json')?.items, topics.filter((t) => t.lastValue === undefined).map((t) => t.topic).sort());
     const conn = by('connection')!;
     assert.equal(conn.title, "the model's connections are not the broker connected to (unsac-hub-nats:4222)");
-    assert.deepEqual(conn.items, ['hub: nats://osf-nats-hub:4222', 'mqtt-99: mqtt://192.168.178.99:1883', 'mqtt-hub: mqtt://192.168.178.150:31883']);
+    // the addresses are read from the model's own connection files: they are the plant's, so none is written here
+    const conns = w.files.filter((f) => f.path.startsWith('sites/werk1/connections/')).map((f) => f.json as { connectionId?: string; server?: string; broker?: string });
+    assert.deepEqual(conns.map((c) => c.connectionId).sort(), ['hub', 'mqtt-99', 'mqtt-hub'], 'the three connections of the model');
+    assert.deepEqual([...conn.items].sort(), conns.map((c) => `${c.connectionId}: ${c.server ?? c.broker}`).sort());
+    assert.ok(conn.items.includes('hub: nats://osf-nats-hub:4222'));
     assert.deepEqual(by('release-title'), { kind: 'release-title', severity: 'note', title: 'release unsac/10.3.0 has no title', evidence: [`git tag unsac/10.3.0 (${model.tag.commit.slice(0, 7)})`], items: [model.tag.subject] });
     // UX-P21B: the equipment model is a compact model, no problem — the real model may have none, and an empty list is never a gap
     assert.deepEqual(by('model-problems')?.items, model.problems.length > 0 ? model.problems.map((p) => `${p.path}: ${p.message}`) : undefined);

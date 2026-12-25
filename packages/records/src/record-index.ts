@@ -1,6 +1,12 @@
 import type { Json, JsonObject, Model } from '@uns-explorer/model-git';
 import type { BusinessRecord, RecordIndex, RecordInput } from './types.ts';
 
+// a stepped pass looks at the clock after this many records, and lets the event loop through once this much time has passed
+const STEP_RECORDS = 2000;
+const SLICE_MS = 15;
+// up to this many changes are put into the sorted view one by one; more are merged in one pass over it
+const FEW_CHANGES = 256;
+
 function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
@@ -9,8 +15,7 @@ function isObj(v: unknown): v is Record<string, unknown> {
 // to date record by record (add, replace, delete) and answers the reads — by source and id, by key value, by field value, in one stable
 // order — without sorting or copying all records anew for each question. The model gives it each source's label and key name.
 export function createRecordIndex(model: Model, site: string): RecordIndex {
-  // 0.3.0 (QA journey on the live demo broker: major GCs of 0.4–1.1 s on a ~500 MB heap, almost all marking — per object): the records
-  // per source, then by id — not one key string (source + id) made and kept per record
+  // Records are stored per source and then by id, so the index keeps no combined "source + id" key string per record. This lowers the object count and the garbage collector's marking time.
   const records = new Map<string, Map<string, BusinessRecord>>();
   const getRec = (sourceId: string, id: string) => records.get(sourceId)?.get(id);
   const setRec = (r: BusinessRecord) => { let m = records.get(r.sourceId); if (m === undefined) { m = new Map(); records.set(r.sourceId, m); } m.set(r.id, r); };
@@ -18,8 +23,7 @@ export function createRecordIndex(model: Model, site: string): RecordIndex {
   const allRecs = (): BusinessRecord[] => { const out: BusinessRecord[] = []; for (const m of records.values()) for (const r of m.values()) out.push(r); return out; };
   const cmp = (a: BusinessRecord, b: BusinessRecord) => (a.sourceId < b.sourceId ? -1 : a.sourceId > b.sourceId ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   let sorted: BusinessRecord[] | undefined;
-  // byKey(): per key name, per key value its records — one record as itself, more as a list in the index's order (0.3.0, same: most key
-  // values name one record — no key string and no list of one kept per record)
+  // byKey(): key name -> key value -> records. A key value that matches a single record stores that record directly. Only values with several records store a list, ordered like the index. This avoids a combined key string and a one-element list per record.
   type Keyed = Map<string, Map<string, BusinessRecord | BusinessRecord[]>>;
   let keyed: Keyed | undefined;
   // where(): per source, per field, the records by their value — made on the first ask, then kept up to date record by record
@@ -42,7 +46,7 @@ export function createRecordIndex(model: Model, site: string): RecordIndex {
     if (list.length === 1) m.delete(k); else list.splice(i, 1);
   };
   const join = <K>(m: Map<K, BusinessRecord[]>, k: K, r: BusinessRecord) => { const list = m.get(k); if (list === undefined) m.set(k, [r]); else list.splice(place(list, r), 0, r); };
-  // the same for the byKey lists: last = the record comes after every one there (made from the view, in its order)
+  // Add a record to the byKey index. `last` is true when the caller adds records in sorted order, so the record can be appended without a binary search. keyedLeave turns a list that is down to one record back into a single entry, and keyedOf always returns a fresh array.
   const keyedJoin = (m: Keyed, r: BusinessRecord, last: boolean) => {
     let byValue = m.get(r.key!);
     if (byValue === undefined) { byValue = new Map(); m.set(r.key!, byValue); }
@@ -82,16 +86,79 @@ export function createRecordIndex(model: Model, site: string): RecordIndex {
         if (v !== undefined) (r === left ? leave : join)(m, v, r);
       }
     }
-    if (sorted === undefined) return;
+    since?.push([left, came]);
+    if (sorted !== undefined) pend(left, came);
+  };
+  // settle(): the view made ahead in steps. What changes meanwhile is kept in `since`; `viewsMade` tells the pass that a reader made the view itself
+  let since: [BusinessRecord | undefined, BusinessRecord | undefined][] | undefined;
+  let settling: Promise<void> | undefined;
+  let viewsMade = 0;
+  const pend = (left: BusinessRecord | undefined, came: BusinessRecord | undefined) => {
     if (left !== undefined && !joined.delete(left)) gone.add(left);
     if (came !== undefined) joined.add(came);
   };
+  // `add` sorted and merged with `base` (sorted already, without the records in `left`), as a pass that yields between pieces of work: the
+  // records arrive in no order of their ids, so the sort is what takes long — pieces are sorted and merged two by two
+  function* mergedSteps(base: readonly BusinessRecord[], left: ReadonlySet<BusinessRecord>, add: readonly BusinessRecord[]): Generator<void, BusinessRecord[]> {
+    let from: BusinessRecord[] = [];
+    for (let i = 0; i < add.length; i += STEP_RECORDS) { for (const r of add.slice(i, i + STEP_RECORDS).sort(cmp)) from.push(r); yield; }
+    for (let size = STEP_RECORDS; size < from.length; size *= 2) {
+      const to: BusinessRecord[] = [];
+      for (let start = 0; start < from.length; start += 2 * size) {
+        const mid = Math.min(start + size, from.length), end = Math.min(start + 2 * size, from.length);
+        for (let a = start, b = mid; a < mid || b < end;) {
+          to.push(b >= end || (a < mid && cmp(from[a]!, from[b]!) <= 0) ? from[a++]! : from[b++]!);
+          if (to.length % STEP_RECORDS === 0) yield;
+        }
+      }
+      from = to;
+    }
+    if (base.length === 0) return from;
+    const out: BusinessRecord[] = [];
+    let j = 0, n = 0;
+    for (const r of base) {
+      if (++n % STEP_RECORDS === 0) yield;
+      if (left.has(r)) continue;
+      while (j < from.length && cmp(from[j]!, r) < 0) { out.push(from[j++]!); if (j % STEP_RECORDS === 0) yield; }
+      out.push(r);
+    }
+    while (j < from.length) { out.push(from[j++]!); if (j % STEP_RECORDS === 0) yield; }
+    return out;
+  }
+  const settleNow = async (): Promise<void> => {
+    const made = viewsMade;
+    const steps = mergedSteps(sorted ?? [], new Set(gone), sorted === undefined ? allRecs() : [...joined]);
+    since = [];
+    try {
+      let at = performance.now();
+      for (let s = steps.next(); ; s = steps.next()) {
+        if (s.done === true) {
+          sorted = s.value;
+          gone.clear(); joined.clear();
+          for (const [left, came] of since) pend(left, came);
+          return;
+        }
+        if (performance.now() - at < SLICE_MS) continue;
+        await new Promise<void>((ok) => setImmediate(ok));
+        // a reader could not wait and made the view itself: it is up to date, and the list this pass reads may have changed
+        if (viewsMade !== made) return;
+        at = performance.now();
+      }
+    } finally { since = undefined; }
+  };
+  const settle = (): Promise<void> => {
+    if (settling !== undefined) return settling;
+    if (sorted !== undefined && gone.size + joined.size <= FEW_CHANGES) return Promise.resolve();
+    settling = settleNow().finally(() => { settling = undefined; });
+    return settling;
+  };
   const view = (): BusinessRecord[] => {
+    if (sorted !== undefined && gone.size === 0 && joined.size === 0) return sorted;
+    viewsMade++;
     if (sorted === undefined) { gone.clear(); joined.clear(); return (sorted = allRecs().sort(cmp)); }
-    if (gone.size === 0 && joined.size === 0) return sorted;
     const add = [...joined].sort(cmp);
     // a few changes (the usual case between two reads): each put in its place by a binary search
-    if (gone.size + add.length <= 256) {
+    if (gone.size + add.length <= FEW_CHANGES) {
       const at = (r: BusinessRecord) => { let lo = 0, hi = sorted!.length; while (lo < hi) { const m = (lo + hi) >> 1; if (cmp(sorted![m]!, r) < 0) lo = m + 1; else hi = m; } return lo; };
       for (const r of gone) { const i = at(r); if (sorted[i] === r) sorted.splice(i, 1); }
       for (const r of add) sorted.splice(at(r), 0, r);
@@ -154,7 +221,7 @@ export function createRecordIndex(model: Model, site: string): RecordIndex {
       const kv = lk ? data[lk.key] : undefined;
       const keyValue = typeof kv === 'string' || typeof kv === 'number' ? String(kv) : i.id;
       const el = i.value['element_id'];
-      // every field in the literal (the same fields in the same order as before): no second store for the fields added later (0.3.0, same)
+      // Build each record as one complete object literal. Adding label, key or elementId afterwards would make V8 allocate a second property store per record. The four literals cover every combination of the optional fields.
       const { topic, sourceId, id, eventType, receivedAt } = i;
       const rec: BusinessRecord = typeof el === 'string' && el !== ''
         ? (lk ? { topic, sourceId, keyValue, id, eventType, data, receivedAt, label: lk.label, key: lk.key, elementId: el } : { topic, sourceId, keyValue, id, eventType, data, receivedAt, elementId: el })
@@ -182,9 +249,12 @@ export function createRecordIndex(model: Model, site: string): RecordIndex {
     warm(): Promise<void> {
       if (keyed !== undefined) return Promise.resolve();
       if (warmed !== undefined) return warmed;
-      warming = [];
-      const snapshot = [...view()];
       warmed = (async () => {
+        // the view first, in steps too: sorting every record in one piece took longer than the lists themselves
+        await settle();
+        if (keyed !== undefined) return;
+        warming = [];
+        const snapshot = [...view()];
         const m: Keyed = new Map();
         let n = 0;
         for (const r of snapshot) {
@@ -201,6 +271,7 @@ export function createRecordIndex(model: Model, site: string): RecordIndex {
       })().finally(() => { warming = undefined; warmed = undefined; });
       return warmed;
     },
+    settle,
     fieldsOf(sourceId: string): string[] {
       return [...(names.get(sourceId)?.keys() ?? [])].sort();
     },

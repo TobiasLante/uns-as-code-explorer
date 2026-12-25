@@ -76,11 +76,13 @@ jobs:
           fi
       - name: SHA-256 next to the APK
         run: for f in UNS-as-Code-Explorer-android-tablet*.apk; do sha256sum "$f" > "$f.sha256"; done
-      - name: attach to the release (waits up to 10 min for it)
+      - name: attach to the release (creates it when the tag has none)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for i in $(seq 1 20); do gh release view "$TAG" >/dev/null 2>&1 && break; sleep 30; done
+          # 07.12.2026: since 0.3.1 nobody created the private release, so this step waited 10 min and failed on every tag, and the QA build-check
+          # waited for a setup.exe that never came. The tag creates its own prerelease here (the other job may create it at the same moment).
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --prerelease --title "$TAG" --notes "Build release for the QA (setup.exe, APK). Public release: TobiasLante/uns-as-code-explorer." || gh release view "$TAG" >/dev/null
           gh release upload "$TAG" UNS-as-Code-Explorer-android-tablet*.apk UNS-as-Code-Explorer-android-tablet*.apk.sha256 --clobber
       - name: drop the hand-over cache entry
         env:

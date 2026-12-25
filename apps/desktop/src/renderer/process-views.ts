@@ -15,7 +15,7 @@ export function filterRecipes(rows: readonly RecipeView[], f: RecipeFilter): Rec
 
 const classLabel = (r: RecipeView): string => r.equipmentClassName ?? r.equipmentClass ?? '';
 
-/** the search field's example: a machine and an article of the recipes shown — never a fixed plant fact (QA sanity rule hardcode, 04.12.2026) */
+/** Builds the search field's placeholder from the first recipe that has a machine or an article, so the hint always shows real values from the listed data and never a hardcoded plant-specific one. Falls back to the generic 'machine or article' when no recipe has either. */
 function searchExample(rows: readonly RecipeView[]): string {
   const r = rows.find((x) => x.machine !== undefined || x.article !== undefined);
   const parts = [r?.machine, r?.article].filter((x): x is string => x !== undefined && x !== '');

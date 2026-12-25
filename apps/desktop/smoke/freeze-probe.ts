@@ -1,8 +1,6 @@
-// Freeze probe (0.3.0, QA journey on v0.3.0-rc4: the main process froze 23,975 ms during question 6 — "Machine rockwell-01 has stopped
-// (status IDLE). Diagnose it" — right after the plant lane's joined_records / order_context): the real main-process handlers against the
-// live demo broker and its UNS-as-Code model, then the MCP tools of that question for one machine, one after another, each with its time
-// and the longest stall of the event loop while it ran. No browser, no Claude. Result 29.11.2026 (rockwell-01): the tools stay under
-// 0.5 s of stall each (joined_records 211–413 ms, order_context ≤ 99 ms) — the freeze was the answer check after them (answer-check-probe.ts).
+// Runs the real main-process handlers and the MCP tools of a machine-breakdown question one after another against the demo broker.
+// It prints each call's time and the longest event-loop stall, to find which step freezes the main process.
+// Env vars: PROBE_CODE, PROBE_PROFILE, PROBE_MACHINE, PROBE_ORDER. (Keep the measured results in the commit message.)
 //   PROBE_CODE=<activation code file> [PROBE_PROFILE=<dir of an earlier run: its 2-hour key is used again>] [PROBE_MACHINE=rockwell-01]
 //   [PROBE_ORDER=<order>] node --import tsx smoke/freeze-probe.ts        (the code and the key are never printed)
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';

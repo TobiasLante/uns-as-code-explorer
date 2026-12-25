@@ -9,17 +9,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ConnectError } from '@uns-explorer/connector-api';
 import { createNatsConnector } from '../src/index.ts';
+import { natsReady } from './nats-ready.ts';
 
 const IMAGE = 'nats:2.10-alpine';
 const containers: string[] = [];
 let certs = '';
 const sh = (cmd: string, args: string[]) => execFileSync(cmd, args, { encoding: 'utf8' }).trim();
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function server(cert: string): Promise<string> {
   const id = sh('docker', ['run', '-d', '--rm', '-p', '127.0.0.1::4222', '-v', `${certs}:/c:ro`, IMAGE, '--tls', '--tlscert', `/c/${cert}.pem`, '--tlskey', `/c/${cert}.key`]);
   containers.push(id);
   const port = sh('docker', ['port', id, '4222']).split('\n')[0]!.split(':').at(-1)!;
-  for (let i = 0; i < 50 && !sh('docker', ['logs', id]).includes('Server is ready'); i++) await wait(100);
+  await natsReady(id);
   return port;
 }
 let ipOnly = '', otherIp = '', nameOnly = '';
@@ -34,7 +34,7 @@ before(async () => {
     o(['x509', '-req', '-in', join(certs, `${name}.csr`), '-CA', join(certs, 'ca.pem'), '-CAkey', join(certs, 'ca.key'), '-CAcreateserial', '-out', join(certs, `${name}.pem`), '-days', '2', '-extfile', join(certs, `${name}.cnf`)]);
   };
   leaf('iponly', 'IP:127.0.0.1,DNS:unsac-hub-nats');
-  leaf('otherip', 'IP:10.9.8.7,DNS:unsac-hub-nats');
+  leaf('otherip', 'IP:192.0.2.7,DNS:unsac-hub-nats');
   leaf('nameonly', 'DNS:localhost');
   for (const f of readdirSync(certs)) chmodSync(join(certs, f), 0o644);
   [ipOnly, otherIp, nameOnly] = await Promise.all([server('iponly'), server('otherip'), server('nameonly')]);

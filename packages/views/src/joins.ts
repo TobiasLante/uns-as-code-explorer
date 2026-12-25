@@ -213,6 +213,7 @@ export function brokenJoins(session: Session): BrokenJoin[] {
 /** 0.3.0 (QA journey on rc2: stalls right after the work record, while the gaps are made for the tools): the same, with the event loop let
  *  through every 5,000 records */
 export async function brokenJoinsAsync(session: Session): Promise<BrokenJoin[]> {
+  await session.records()?.settle?.();
   const g = brokenJoinSteps(session);
   for (let r = g.next(); ; r = g.next()) { if (r.done === true) return r.value; await new Promise<void>((ok) => setImmediate(ok)); }
 }

@@ -44,14 +44,20 @@ export function recordFiles(rec: Record<string, unknown>): { both: ExportFile[];
     for (const e of es) { const w = `${e.informationObjectType ?? e.object?.class ?? '?'}${Array.isArray(e.path) && e.path.length > 0 ? ` reached by ${pathText(e.path)}` : ' (the anchor itself)'}`; ways.set(w, (ways.get(w) ?? 0) + 1); }
     fileNotes.push(`${src}.csv: ${es.length} row${es.length === 1 ? '' : 's'}, every one in the work record ${String(rec['workRecordSpecificationID'] ?? '')} of ${anchor.type ?? '?'} ${anchor.id ?? '?'} — ${[...ways].map(([w, n]) => `${n} × ${w}`).join('; ')}`);
   }
-  const notes = [...fileNotes, ...(Array.isArray(rec['notes']) ? rec['notes'] : []).map((n) => `work record: ${String(n)}`)];
+  // QA #635: a site's record (the morning's) holds views and no entries by design; "0 rows" without a word was read as "came back empty"
+  const viewNames = typeof rec['views'] === 'object' && rec['views'] !== null ? Object.keys(rec['views']) : [];
+  const classes = periodOf(rec)?.classes ?? [];
+  const about = entries.length === 0 && viewNames.length > 0
+    ? `the work record ${String(rec['workRecordSpecificationID'] ?? '')} of ${anchor.type ?? '?'} ${anchor.id ?? '?'} holds no entries by design, it is not empty: its views (${viewNames.join(', ')}) are the questions UNS-as-Code answers for the whole site${classes.length > 0 ? `; the records they are about (${classes.join(', ')}) are in the systems' own files` : ''}`
+    : undefined;
+  const notes = [...(about !== undefined ? [`work-record.json: ${about}`] : []), ...fileNotes, ...(Array.isArray(rec['notes']) ? rec['notes'] : []).map((n) => `work record: ${String(n)}`)];
   // views carry the READY REQUESTS for UNSaC's other queries (opt-81 21.11.: results would exceed max_payload) — the caller runs them
   const views = (typeof rec['views'] === 'object' && rec['views'] !== null ? rec['views'] : {}) as { signals?: { machines?: { element: string; request?: Record<string, unknown> }[] } };
   const signalRequests = (views.signals?.machines ?? []).filter((m) => m.request !== undefined).map((m) => ({ element: m.element, request: m.request! }));
   // the model lane: the record with each entry's type, object and path — the data stays in the raw files
   // R1 (owner 21.11. „bringe das alles ein“): every field of an entry but its data goes on — the ISA-95 InformationObjectType of the norm
   // list (B2MML 0701) next to the model class, the anchor marking and whatever the record carries; nothing is picked here
-  const slim = { ...rec, entries: entries.map((e) => Object.fromEntries(Object.entries(e).filter(([k]) => k !== 'data'))) };
+  const slim = { ...(about !== undefined ? { about } : {}), ...rec, entries: entries.map((e) => Object.fromEntries(Object.entries(e).filter(([k]) => k !== 'data'))) };
   const plant: ExportFile[] = [{ name: 'work-record.json', rows: entries.length, text: JSON.stringify(slim, null, 1) + '\n' }];
   return { both, plant, notes, signalRequests };
 }

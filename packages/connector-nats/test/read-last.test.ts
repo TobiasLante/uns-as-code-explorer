@@ -11,6 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { connect, headers } from 'nats';
 import type { Message } from '@uns-explorer/core';
 import { createNatsConnector, READ_LAST_MAX } from '../src/index.ts';
+import { natsReady } from './nats-ready.ts';
 
 const sh = (cmd: string, args: string[]) => execFileSync(cmd, args, { encoding: 'utf8' }).trim();
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -19,7 +20,7 @@ let id = '', url = '';
 before(async () => {
   id = sh('docker', ['run', '-d', '--rm', '-p', '127.0.0.1::4222', 'nats:2.10-alpine', '-js']);
   for (let i = 0; ; i++) { try { url = `127.0.0.1:${sh('docker', ['port', id, '4222']).split('\n')[0]!.split(':').at(-1)!}`; break; } catch (e) { if (i > 50) throw e; await wait(100); } }
-  for (let i = 0; i < 80 && !sh('docker', ['logs', id]).includes('Server is ready'); i++) await wait(100);
+  await natsReady(id);
 });
 after(() => { try { sh('docker', ['rm', '-f', id]); } catch { /* gone */ } });
 

@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { connect } from 'nats';
 import type { Message } from '@uns-explorer/core';
 import { createNatsConnector } from '../src/index.ts';
+import { natsReady } from './nats-ready.ts';
 
 const sh = (cmd: string, args: string[]) => execFileSync(cmd, args, { encoding: 'utf8' }).trim();
 const id = sh('docker', ['run', '-d', '--rm', '-p', '127.0.0.1::4222', 'nats:2.10-alpine']);
@@ -16,7 +17,7 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 test('P1 a kept message holds only its own bytes', async () => {
   const port = sh('docker', ['port', id, '4222']).split('\n')[0]!.split(':').at(-1)!;
-  for (let i = 0; i < 50 && !sh('docker', ['logs', id]).includes('Server is ready'); i++) await wait(100);
+  await natsReady(id);
   const url = `nats://127.0.0.1:${port}`;
   const c = createNatsConnector();
   await c.connect({ url });

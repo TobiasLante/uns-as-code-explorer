@@ -3,7 +3,8 @@
 // plant context: the plant lane has the skill (unsac-context, in its .claude/skills) and the Explorer's MCP server; the plain lane has
 // neither. Both may only read (Read, Glob, Grep, Skill — never a shell, never a write, never the web). The Explorer never sees a Claude
 // login: Claude Code uses its own (signed in once). Node only — main.ts gives spawn; the tablet never bundles this.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, posix, win32 } from 'node:path';
 import { COMPARE_COLUMNS, COMPARE_COLUMNS_PY } from './lane-scripts.ts';
@@ -136,26 +137,46 @@ export async function prepareLanes(root: string, files: ExportFile[], skillDir: 
   await rm(root, { recursive: true, force: true });
   const out = { plain: join(root, 'plain'), plant: join(root, 'plant') };
   for (const [lane, d] of Object.entries(out) as [LaneId, string][]) {
-    mkdirSync(d, { recursive: true });
+    // every file is written off the main thread: beside the exports (hundreds of MB) the disk is busy, and a synchronous write waits for it
+    await mkdir(d, { recursive: true });
     for (const f of lane === 'plain' && plainFiles !== undefined ? plainFiles : files) if (!f.name.startsWith('_')) await writeExportAsync(f, join(d, f.name));
     const servers = lane === 'plant' ? { [MCP_NAME]: { type: 'http', url: mcpUrl } } : {};
-    mkdirSync(laneOwn(d), { recursive: true });
-    writeFileSync(join(laneOwn(d), 'mcp.json'), JSON.stringify({ mcpServers: servers }, null, 2));
-    mkdirSync(join(laneOwn(d), 'scripts'), { recursive: true });
-    writeFileSync(join(laneOwn(d), 'scripts', COMPARE_COLUMNS), COMPARE_COLUMNS_PY);
+    await mkdir(laneOwn(d), { recursive: true });
+    await writeFile(join(laneOwn(d), 'mcp.json'), JSON.stringify({ mcpServers: servers }, null, 2));
+    await mkdir(join(laneOwn(d), 'scripts'), { recursive: true });
+    await writeFile(join(laneOwn(d), 'scripts', COMPARE_COLUMNS), COMPARE_COLUMNS_PY);
     if (cfmDir !== undefined) await copyTree(cfmDir, join(laneOwn(d), CFM));
   }
   // 0.2.21 the bridge to Claude for Manufacturing's compute engine (cfm-bridge.ts): its files into the plant lane only, its notes beside
   if (bridge !== undefined) {
-    for (const f of bridge.files) { mkdirSync(dirname(join(out.plant, f.name)), { recursive: true }); await writeExportAsync(f, join(out.plant, f.name)); }
-    writeFileSync(join(laneOwn(out.plant), 'bridge-notes.txt'), bridge.notes.join('\n') + (bridge.notes.length > 0 ? '\n' : ''));
+    for (const f of bridge.files) { await mkdir(dirname(join(out.plant, f.name)), { recursive: true }); await writeExportAsync(f, join(out.plant, f.name)); }
+    await writeFile(join(laneOwn(out.plant), 'bridge-notes.txt'), bridge.notes.join('\n') + (bridge.notes.length > 0 ? '\n' : ''));
   }
   const skill = join(out.plant, '.claude', 'skills', 'unsac-context');
-  mkdirSync(join(skill, 'references'), { recursive: true });
+  await mkdir(join(skill, 'references'), { recursive: true });
   // read and written, not copied: in the packaged app the skill sits inside app.asar
-  writeFileSync(join(skill, 'SKILL.md'), readFileSync(join(skillDir, 'SKILL.md')));
-  for (const f of readdirSync(join(skillDir, 'references')).filter((x) => x.endsWith('.md'))) writeFileSync(join(skill, 'references', f), readFileSync(join(skillDir, 'references', f)));
+  await writeFile(join(skill, 'SKILL.md'), await readFile(join(skillDir, 'SKILL.md')));
+  for (const f of (await readdir(join(skillDir, 'references'))).filter((x) => x.endsWith('.md'))) await writeFile(join(skill, 'references', f), await readFile(join(skillDir, 'references', f)));
   return out;
+}
+
+/** which of the ids stand as whole IDs in the named files of a lane's folder. Whole: "Q-1" is not found in "Q-12" or "NCR-Q-1", so a
+ *  mistyped ID that is only a part of a real one stays unknown. Read as streams, line by line: an export holds up to some ten thousand rows */
+export async function idsInFiles(dir: string, names: readonly string[], ids: readonly string[]): Promise<Set<string>> {
+  const found = new Set<string>();
+  const ID_CHAR = /[A-Za-z0-9_\-]/;
+  const whole = (line: string, id: string): boolean => {
+    for (let i = line.indexOf(id); i >= 0; i = line.indexOf(id, i + 1)) if (!ID_CHAR.test(line[i - 1] ?? '') && !/^(?:[A-Za-z0-9_\-]|[.:%][A-Za-z0-9])/.test(line.slice(i + id.length))) return true;
+    return false;
+  };
+  for (const name of names) {
+    const left = ids.filter((id) => !found.has(id));
+    if (left.length === 0) break;
+    const file = join(dir, name);
+    if (!existsSync(file)) continue;
+    for await (const line of createInterface({ input: createReadStream(file, 'utf8'), crlfDelay: Infinity })) for (const id of left) if (!found.has(id) && whole(line, id)) found.add(id);
+  }
+  return found;
 }
 
 const short = (s: string, n = 90) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
@@ -169,56 +190,81 @@ function toolDetail(input: unknown): string {
   return short(vals.join(' · '));
 }
 
-/** one line of claude's stream-json applied to a lane */
-export function applyLine(st: LaneState, line: string): LaneState {
-  let d: Record<string, any>;
-  try { d = JSON.parse(line) as Record<string, any>; } catch { return st; }
-  const s: LaneState = { ...st, tools: st.tools };
-  if (d['type'] === 'system' && d['subtype'] === 'init') { if (typeof d['model'] === 'string') s.model = d['model']; s.status = 'thinking'; }
-  else if (d['type'] === 'stream_event') {
-    const e = d['event'] ?? {};
-    if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta' && typeof e.delta.text === 'string') { if (s.text.length < TEXT_MAX) s.text = (s.text + e.delta.text).slice(0, TEXT_MAX); s.status = 'writing'; }
-    else if (e.type === 'content_block_start' && e.content_block?.type === 'thinking') s.status = 'thinking';
-    else if (e.type === 'message_start' && s.text !== '' && !s.text.endsWith('\n\n')) s.text += '\n\n';
-  } else if (d['type'] === 'assistant') {
-    for (const c of d['message']?.content ?? []) {
-      // owner 19.11.2026 ("Still working: …" in the answers): what was written before a tool call is narration — the answer comes after it
-      if (c?.type === 'tool_use') s.text = '';
-      if (c?.type === 'tool_use' && typeof c.name === 'string' && s.tools.length < TOOLS_MAX) {
-        s.tools = [...s.tools, { name: String(c.name).replace(`mcp__${MCP_NAME}__`, ''), detail: toolDetail(c.input), plant: String(c.name).startsWith(`mcp__${MCP_NAME}__`) }];
-        s.status = 'tool';
-      }
-    }
-  } else if (d['type'] === 'user') {
-    // a tool result that was refused (dontAsk) or timed out is a problem of the run — counted with its tool and reason, shown in the lane head
-    for (const c of d['message']?.content ?? []) {
-      if (c?.type !== 'tool_result') continue;
-      const text = typeof c.content === 'string' ? c.content : Array.isArray(c.content) ? c.content.map((x: { text?: string }) => x?.text ?? '').join(' ') : '';
-      const refused = /permission to use \S+ has been denied|has been denied|not allowed/i.test(text), timedOut = /timed out|timeout/i.test(text);
-      if (!refused && !timedOut && c.is_error !== true) continue;
-      const call = [...st.tools].reverse()[0];
-      const why = refused ? 'refused (only the plugin\'s scripts may run)' : timedOut ? 'timed out' : short(text, 120) || 'failed';
-      s.problems = [...(s.problems ?? []), { tool: call?.name ?? 'tool', why }].slice(0, 50);
-    }
-  } else if (d['type'] === 'result') {
-    if (typeof d['duration_ms'] === 'number') s.ms = d['duration_ms'];
-    if (typeof d['num_turns'] === 'number') s.turns = d['num_turns'];
-    // own runs 23.11.2026 on PROD: two lanes ended "failed" with an empty reason and a cut answer — the reason as Claude Code gives it:
-    // its result text, else its subtype and its errors, never an empty line
-    if (d['is_error'] === true || d['subtype'] !== 'success') {
-      const errs = Array.isArray(d['errors']) ? (d['errors'] as unknown[]).map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join('; ') : '';
-      const why = [typeof d['result'] === 'string' ? d['result'].trim() : '', `${String(d['subtype'] ?? 'no subtype')}${d['is_error'] === true ? ', is_error' : ''}`, errs].filter((x) => x !== '').join(' — ');
-      s.status = 'failed'; s.error = short(why || 'Claude Code stopped', 400);
-    }
-    else {
-      s.status = 'done';
-      const final = typeof d['result'] === 'string' ? d['result'].trim() : '';
-      if (s.text.trim() === '') s.text = final;
-      // the answer is the final message: text of an earlier message with no tool call after it stays out (QA review 0.3.1: "Checking the
-      // ERP data for sgm-04: …" stood before "1. Short answer"); taken only where the final message is the end of what was written
-      else if (final !== '' && s.text.trimEnd().endsWith(final)) s.text = final;
+type Json = Record<string, any>;
+
+function applyStreamEvent(s: LaneState, d: Json): void {
+  const e = d['event'] ?? {};
+  if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta' && typeof e.delta.text === 'string') { if (s.text.length < TEXT_MAX) s.text = (s.text + e.delta.text).slice(0, TEXT_MAX); s.status = 'writing'; }
+  else if (e.type === 'content_block_start' && e.content_block?.type === 'thinking') s.status = 'thinking';
+  else if (e.type === 'message_start' && s.text !== '' && !s.text.endsWith('\n\n')) s.text += '\n\n';
+}
+
+function applyAssistant(s: LaneState, d: Json): void {
+  for (const c of d['message']?.content ?? []) {
+    // Text written before a tool call is narration (e.g. "Still working: …"), not the answer; the answer comes after the tool call, so drop it
+    if (c?.type === 'tool_use') s.text = '';
+    if (c?.type === 'tool_use' && typeof c.name === 'string' && s.tools.length < TOOLS_MAX) {
+      s.tools = [...s.tools, { name: String(c.name).replace(`mcp__${MCP_NAME}__`, ''), detail: toolDetail(c.input), plant: String(c.name).startsWith(`mcp__${MCP_NAME}__`) }];
+      s.status = 'tool';
     }
   }
+}
+
+function toolResultText(c: Json): string {
+  if (typeof c.content === 'string') return c.content;
+  return Array.isArray(c.content) ? c.content.map((x: { text?: string }) => x?.text ?? '').join(' ') : '';
+}
+
+function applyUser(s: LaneState, st: LaneState, d: Json): void {
+  // a tool result that was refused (dontAsk) or timed out is a problem of the run — counted with its tool and reason, shown in the lane head
+  for (const c of d['message']?.content ?? []) {
+    if (c?.type !== 'tool_result') continue;
+    const text = toolResultText(c);
+    const refused = /permission to use \S+ has been denied|has been denied|not allowed/i.test(text), timedOut = /timed out|timeout/i.test(text);
+    if (!refused && !timedOut && c.is_error !== true) continue;
+    const call = [...st.tools].reverse()[0];
+    const why = refused ? 'refused (only the plugin\'s scripts may run)' : timedOut ? 'timed out' : short(text, 120) || 'failed';
+    s.problems = [...(s.problems ?? []), { tool: call?.name ?? 'tool', why }].slice(0, 50);
+  }
+}
+
+/** the answer from its first part on: a sentence about the work itself before it ("Status: the figures are computed and I'm writing the
+ *  report now.") is no part of the report. Only a short lead is dropped; an answer without the heading stays as it is */
+const LEAD_MOST = 600;
+export function fromFirstPart(text: string): string {
+  const at = /^[#*\s]*1\.\s*\**\s*Short answer/im.exec(text);
+  return at !== null && at.index > 0 && at.index <= LEAD_MOST ? text.slice(at.index).trimStart() : text;
+}
+function applyResult(s: LaneState, d: Json): void {
+  if (typeof d['duration_ms'] === 'number') s.ms = d['duration_ms'];
+  if (typeof d['num_turns'] === 'number') s.turns = d['num_turns'];
+  // own runs 23.11.2026 on PROD: two lanes ended "failed" with an empty reason and a cut answer — the reason as Claude Code gives it:
+  // its result text, else its subtype and its errors, never an empty line
+  if (d['is_error'] === true || d['subtype'] !== 'success') {
+    const errs = Array.isArray(d['errors']) ? (d['errors'] as unknown[]).map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join('; ') : '';
+    const why = [typeof d['result'] === 'string' ? d['result'].trim() : '', `${String(d['subtype'] ?? 'no subtype')}${d['is_error'] === true ? ', is_error' : ''}`, errs].filter((x) => x !== '').join(' — ');
+    s.status = 'failed'; s.error = short(why || 'Claude Code stopped', 400);
+    return;
+  }
+  s.status = 'done';
+  const final = typeof d['result'] === 'string' ? d['result'].trim() : '';
+  if (s.text.trim() === '') s.text = final;
+  // the answer is the final message: text of an earlier message with no tool call after it stays out (QA review 0.3.1: "Checking the
+  // ERP data for sgm-04: …" stood before "1. Short answer"); taken only where the final message is the end of what was written
+  else if (final !== '' && s.text.trimEnd().endsWith(final)) s.text = final;
+  s.text = fromFirstPart(s.text);
+}
+
+/** one line of claude's stream-json applied to a lane; each message type has its own helper so the branches stay flat */
+export function applyLine(st: LaneState, line: string): LaneState {
+  let d: Json;
+  try { d = JSON.parse(line) as Json; } catch { return st; }
+  const s: LaneState = { ...st, tools: st.tools };
+  if (d['type'] === 'system' && d['subtype'] === 'init') { if (typeof d['model'] === 'string') s.model = d['model']; s.status = 'thinking'; }
+  else if (d['type'] === 'stream_event') applyStreamEvent(s, d);
+  else if (d['type'] === 'assistant') applyAssistant(s, d);
+  else if (d['type'] === 'user') applyUser(s, st, d);
+  else if (d['type'] === 'result') applyResult(s, d);
   return s;
 }
 

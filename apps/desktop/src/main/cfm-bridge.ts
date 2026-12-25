@@ -28,6 +28,7 @@ export async function cfmBridgeFiles(session: Session, model: Model, siteName: s
   const DAY_MS = 86400000;
   const dayAttrOf = (spec: Spec) => { const c = (spec.grain ?? []).find((g) => spec.columns[g]?.startsWith('@date:')); return c === undefined ? undefined : spec.columns[c]!.slice(6).split('|'); };
   const timeOf = (r: { data: Record<string, unknown> }, attrs: string[]) => { for (const x of attrs) { const t = Date.parse(String(r.data[x] ?? '')); if (!Number.isNaN(t)) return t; } return undefined; };
+  await session.records()?.settle?.();
   const recs = session.records()?.all() ?? [];
   const machines = new Map<string, { name: string; line: string }>();
   const files: ExportFile[] = [];
@@ -233,18 +234,20 @@ async function plantContext(model: Model, siteName: string, recs: { label?: stri
   // per source: whether its time values carry a zone — read from the records (ISO date-times only)
   const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
   const zoned = /(Z|[+-]\d{2}:?\d{2})$/;
-  const bySrc = new Map<string, { aware: number; naive: number }>();
+  // a zone designator is UTC only as Z or a zero offset; any other offset is a zone, but not UTC
+  const utc = /(Z|[+-]00:?00)$/;
+  const bySrc = new Map<string, { aware: number; naive: number; offset: number }>();
   // 0.3.0 (QA compare runs 27.11.2026, profiled): every record's values read with the event loop let through every 2,000 records
   let n = 0;
   for (const r of recs) {
     if (++n % 2000 === 0) await new Promise<void>((ok) => setImmediate(ok));
-    const c = bySrc.get(r.sourceId) ?? { aware: 0, naive: 0 };
-    for (const v of Object.values(r.data)) if (typeof v === 'string' && iso.test(v)) { if (zoned.test(v)) c.aware++; else c.naive++; }
+    const c = bySrc.get(r.sourceId) ?? { aware: 0, naive: 0, offset: 0 };
+    for (const v of Object.values(r.data)) if (typeof v === 'string' && iso.test(v)) { if (zoned.test(v)) { c.aware++; if (!utc.test(v)) c.offset++; } else c.naive++; }
     bySrc.set(r.sourceId, c);
   }
   const clockRows = [...bySrc].sort(([a], [b]) => (a < b ? -1 : 1)).map(([src, c]) => {
     const aware = c.aware + c.naive === 0 ? 'not checked (no time values)' : c.naive === 0 ? `yes (${c.aware} time values, all with a zone)` : c.aware === 0 ? `no, naive (${c.naive} time values)` : `mixed (${c.aware} with a zone, ${c.naive} without)`;
-    return `| ${src} | ${c.naive === 0 && c.aware > 0 ? 'UTC' : 'not set'} | ${aware} | not measured (one broker; no second clock compared) | ${today} |`;
+    return `| ${src} | ${c.naive === 0 && c.aware > 0 ? (c.offset === 0 ? 'UTC' : 'offset as in the values') : 'not set'} | ${aware} | not measured (one broker; no second clock compared) | ${today} |`;
   });
   // the shift pattern from the declared shift records
   const sh = (bridge as unknown as { plantContext?: { shifts?: Record<string, string> } }).plantContext?.shifts;

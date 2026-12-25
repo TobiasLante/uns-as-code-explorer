@@ -8,11 +8,11 @@ import { connect, DeliverPolicy } from 'nats';
 import type { JetStreamManager } from 'nats';
 import type { Message } from '@uns-explorer/core';
 import { createNatsConnector } from '../src/index.ts';
+import { natsReady } from './nats-ready.ts';
 
 const IMAGE = 'nats:2.10-alpine';
 const containers: string[] = [];
 const sh = (cmd: string, args: string[]) => execFileSync(cmd, args, { encoding: 'utf8' }).trim();
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 after(() => { for (const id of containers) { try { sh('docker', ['rm', '-f', id]); } catch { /* gone */ } } });
 const enc = (s: string) => new TextEncoder().encode(s);
 
@@ -31,7 +31,7 @@ test('limit 60 over three kinds: the newest 20 of each kind; a kind with few sub
   const id = sh('docker', ['run', '-d', '--rm', '-p', '127.0.0.1::4222', IMAGE, '-js']);
   containers.push(id);
   const port = sh('docker', ['port', id, '4222']).split('\n')[0]!.split(':').at(-1)!;
-  for (let i = 0; i < 50 && !sh('docker', ['logs', id]).includes('Server is ready'); i++) await wait(100);
+  await natsReady(id);
   const url = `127.0.0.1:${port}`;
   const pub = await connect({ servers: url });
   const js = pub.jetstream();

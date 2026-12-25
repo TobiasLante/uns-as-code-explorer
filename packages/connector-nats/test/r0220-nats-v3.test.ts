@@ -14,10 +14,10 @@ import { join } from 'node:path';
 import { connect } from 'nats';
 import { ConnectError } from '@uns-explorer/connector-api';
 import * as nats from '../src/index.ts';
+import { natsReady } from './nats-ready.ts';
 
 const pkg = join(import.meta.dirname, '..');
 const sh = (cmd: string, args: string[]) => execFileSync(cmd, args, { encoding: 'utf8' }).trim();
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const conf = mkdtempSync(join(tmpdir(), 'ux-v3-'));
 writeFileSync(join(conf, 'n.conf'), 'accounts: { DEMO: { users: [{user: r, password: r}], limits: { max_connections: 1 } } }\n');
 chmodSync(conf, 0o755); chmodSync(join(conf, 'n.conf'), 0o644);
@@ -32,7 +32,7 @@ test('V1 first connect at the cap: reason full within 2 s', async () => {
   const port = await freePort();
   const id = sh('docker', ['run', '-d', '-p', `127.0.0.1:${port}:4222`, '-v', `${conf}:/c:ro`, 'nats:2.10-alpine', '-c', '/c/n.conf']);
   ids.push(id);
-  for (let i = 0; i < 100; i++) { if (/Server is ready/.test(execFileSync('docker', ['logs', id], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) + sh('docker', ['logs', id]))) break; await wait(100); }
+  await natsReady(id);
   const holder = await connect({ servers: `127.0.0.1:${port}`, user: 'r', pass: 'r' });
   try {
     const t0 = Date.now();

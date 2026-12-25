@@ -6,3 +6,5 @@ export const writeFile = none('writeFile');
 export const mkdir = none('mkdir');
 export const rm = none('rm');
 export const readFile = none('readFile');
+export const mkdtemp = none('mkdtemp');
+export const open = none('open');

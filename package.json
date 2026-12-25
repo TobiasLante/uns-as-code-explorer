@@ -1,6 +1,6 @@
 {
   "name": "uns-as-code-explorer",
-  "version": "0.3.3",
+  "version": "0.3.8",
   "private": true,
   "description": "UNS-as-Code Explorer — read-only desktop explorer for UNS brokers (MQTT, NATS, Kafka) with UNS-as-Code model semantics",
   "license": "Apache-2.0",
@@ -9,11 +9,17 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts && npm test --workspaces --if-present",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit && npm run typecheck --workspaces --if-present"
   },
   "devDependencies": {
     "@types/node": "^20.19.0",
     "tsx": "4.20.6",
     "typescript": "5.9.3"
+  },
+  "overrides": {
+    "minimatch@^9.0.3": "11.0.22",
+    "minimatch@^10.2.5": "11.0.22",
+    "semver@~7.7.3": "7.8.6",
+    "tar": "8.0.5"
   }
 }

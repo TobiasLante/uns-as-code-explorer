@@ -1,4 +1,4 @@
-// 0.3.0 P3 · view D (owner 27.11.2026 "canvas freigegeben", board D-all): every class of the model in the three layers — Use Cases,
+// 0.3.0 P3 · view D (board D-all): every class of the model in the three layers — Use Cases,
 // Process context, Resource context — one chip each; a click lights the class and everything it connects to, in every layer, and the
 // links are told in words beside it. Layers are not folders: Work Record sits under operations in the git but in Use Cases here, the
 // Resource Relationship Network under operations but in the Resource context.

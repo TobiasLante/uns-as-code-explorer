@@ -30,6 +30,8 @@ export interface RecordInput {
   receivedAt: number;
 }
 
+/** the in-memory index of the latest state of every business record, kept from the messages of the IT sources. It answers the
+ *  lookups callers need (by source and id, by key, by field value) from views kept between calls, so no caller has to scan all records */
 export interface RecordIndex {
   /** the record's new state, or undefined when the message is no record state (no data object, or deleted) */
   add(input: RecordInput): BusinessRecord | undefined;
@@ -49,6 +51,10 @@ export interface RecordIndex {
   withKey?(value: string): BusinessRecord[];
   /** every record, by sourceId then id */
   all(): BusinessRecord[];
+  /** makes the order all() gives ahead, in steps with the event loop let through: after many records came (a source read whole) the next
+   *  all() sorts them in one piece, which held the app's window for up to a second. A caller that may wait awaits this first; all() gives
+   *  the same records with or without it. Optional: a stand-in index of a test may lack it */
+  settle?(): Promise<void>;
   /** the live records of the sources `take` accepts (by the source's id and its contract label), source by source, in no given order —
    *  no copy and no sort, and the other sources are not touched, so a caller that needs a few classes does not go over every record. A
    *  caller may let the event loop through between records; a record added meanwhile may or may not come. Optional: a stand-in index of a

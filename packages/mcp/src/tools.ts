@@ -310,6 +310,9 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
     return answer({ elementId: j.elementId, groups, ...(byReference.length > 0 ? { byReference } : {}) }, [...claims.values()], unknown);
   };
 
+  // the index's lists by key, made in steps: a lookup by key that comes first makes them for every record in one piece, which held the app's
+  // window for up to a second. Every tool that can wait awaits this before it looks a key up
+  const keysReady = async (): Promise<void> => { await session.records()?.warm?.(); };
   const follow = (sourceId: string, id: string, depth = 1): Answer<FollowStepOut[]> => followWith(sourceId, id, depth);
   // given: the steps of this follow, already walked by the caller (order_context walks the same follow — walked once, not twice)
   const followWith = (sourceId: string, id: string, depth: number, given?: FollowStep[]): Answer<FollowStepOut[]> => drain(followWithSteps(sourceId, id, depth, given));
@@ -962,6 +965,7 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
   // F27 (own 8D run 3: 395 of 1,133 confirmations through the index, nothing said): the order's records per class, counted by UNSaC's
   // window query against those held; the field is the one the held records name the order in (their link to it)
   const countCheck = async (order: string): Promise<Unknown[]> => {
+    await keysReady();
     const { answer: oc, held: heldBy } = await drainAsync(orderContextSteps(order));
     if (oc.result === undefined) return [];
     if (opts.window === undefined) return [{ question: `whether all records of ${order} were read`, reason: 'unchecked: UNSaC\'s window query is not available here — the counts are those the index gave' }];
@@ -1187,6 +1191,7 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
     const recRuns = records.map((r) => ({ name: `${r.sourceId}/${r.id}`, q: `the record ${r.sourceId}/${r.id}`, run: fillRecord(port, r.sourceId, r.id) }));
     if (tool === 'orderContext' && typeof args['order'] === 'string') {
       await Promise.race([Promise.all(recRuns.map((x) => x.run)), new Promise((r) => setTimeout(r, Math.min(opts.fillBudgetMs ?? FILL_BUDGET_MS, 10000)))]);
+      await keysReady();
       const rec = orderRecord(session.records(), args['order']);
       const times = Object.values(rec?.data ?? {}).filter((v): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v)).map((v) => Date.parse(v)).filter((t) => !Number.isNaN(t));
       if (times.length > 0) from = Math.min(...times) - 24 * 3600e3;
@@ -1214,10 +1219,10 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
     resolveName, elementOf, getElement, activeLimits, limitsAt, checkEdge, fill, warm, modelSources, planCheck, machineSignals, modelGaps, windowQuery, countCheck, workRecord,
     joinedRecords: (...a: Parameters<typeof joinedRecords>) => loadingNote(joinedRecords(...a)),
     follow: (...a: Parameters<typeof follow>) => loadingNote(follow(...a)),
-    followAsync: async (sourceId: string, id: string, depth = 1) => loadingNote(await drainAsync(followWithSteps(sourceId, id, depth))),
+    followAsync: async (sourceId: string, id: string, depth = 1) => { await keysReady(); return loadingNote(await drainAsync(followWithSteps(sourceId, id, depth))); },
     recordHistory: async (...a: Parameters<typeof recordHistory>) => loadingNote(await recordHistory(...a)),
     orderContext: (...a: Parameters<typeof orderContext>) => loadingNote(orderContext(...a)),
-    orderContextAsync: async (order: string) => loadingNote((await drainAsync(orderContextSteps(order))).answer),
+    orderContextAsync: async (order: string) => { await keysReady(); return loadingNote((await drainAsync(orderContextSteps(order))).answer); },
   };
 }
 

@@ -269,7 +269,7 @@ type Req = { kind: 'nats' | 'mqtt' | 'kafka'; url: string; credsFile?: string; c
 const refuses = async (r: Req): Promise<string | undefined> => ((await import('../src/refuse.ts')) as { tabletRefuses(r: Req): string | undefined }).tabletRefuses(r);
 
 test('16 the tablet connects over wss:// only — ws:// is refused with a clear message', async () => {
-  for (const url of ['ws://broker.local:8080', 'WS://broker.local:9001/mqtt', ' ws://10.0.0.5:443 ']) {
+  for (const url of ['ws://broker.local:8080', 'WS://broker.local:9001/mqtt', ' ws://192.0.2.5:443 ']) {
     const why = await refuses({ kind: 'nats', url });
     assert.ok(why !== undefined, `${url} is not refused`);
     assert.match(why, /wss:\/\//);

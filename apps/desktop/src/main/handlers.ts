@@ -27,16 +27,16 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { compareQuestions, recordRequest, systemExports, writeExport } from './compare.ts';
-import { createPeriodStore } from './period-store.ts';
+import { createPeriodStore, type PeriodStore } from './period-store.ts';
 import { cfmBridgeFiles } from './cfm-bridge.ts';
 import { signalsExport } from './signals-export.ts';
 import { periodOf, recordFiles, signalRows, SIGNAL_HEAD } from './record-files.ts';
-import { caseWindowAsync, isErp, claimCheck, factCheck, historianSpan, userExportsAsync, userKeysAsync, useCaseSystems, exportNotes, asOfPeriod, exportPool } from './export-lane.ts';
+import { caseWindowAsync, isErp, claimCheck, factCheckAsync, withKeyShortfall, withRecordCounts, historianSpan, userExportsAsync, userKeysAsync, useCaseSystems, recordTimeFields, recordViaSources, exportNotes, asOfPeriod, exportPool } from './export-lane.ts';
 import type { CompareInputs } from './compare-run.ts';
 import type { ExportFile } from './compare.ts';
 import { csv } from './compare.ts';
 import bridgeSpec from './cfm-bridge.json' with { type: 'json' };
-import { CFM, CLAUDE_CODE_MISSING, editionOf, installClaudeCode, prepareLanes, signInClaudeCode, startCompare } from './compare-run.ts';
+import { CFM, CLAUDE_CODE_MISSING, editionOf, idsInFiles, installClaudeCode, prepareLanes, signInClaudeCode, startCompare } from './compare-run.ts';
 import type { CompareRun, CompareRunState } from './compare-run.ts';
 import type { spawn as spawnFn } from 'node:child_process';
 import { openSecret, readStored, sealSecret, writeStored } from './settings.ts';
@@ -50,6 +50,8 @@ import { recipeViews, workRecordViews } from './process-views.ts';
 import { githubBlobLink, httpsOrigin, sameBroker, stripLogin, urlHasLogin } from './url-policy.ts';
 /** how long one computation of the model's gaps is kept for Claude's model_gaps (own morning run 24.11.2026: three calls timed out) */
 export const GAPS_KEEP_MS = 120_000;
+/** how old the gaps of the Gaps tab may be: on a hub each computation reads every record and topic */
+export const GAPS_FRESH_MS = 15_000;
 
 /** where the app keeps what it remembers: the settings file, the clones of model git URLs, the keychain (Electron safeStorage).
  *  Without them (the UI smoke test) nothing is saved and only local folders are read. connectorFor / fetchModel: the tests' broker
@@ -233,10 +235,14 @@ export function recordCountDetail(rec: Record<string, unknown>): string {
   const base = ne > 0 || views.length === 0 ? `${ne.toLocaleString('en')} entries` : `views: ${views.join(', ')}`;
   if (rec['complete'] !== false) return base;
   const notes = Array.isArray(rec['notes']) ? rec['notes'].map(String) : [];
-  const walk = notes.map((n) => /walk stopped after (\d+) ms\s*[—-]+\s*not complete:\s*(.+)$/.exec(n)).find((m) => m !== null);
-  if (walk) return `${base} — not complete: ${walk[2]!.trim()} missing (UNS-as-Code stopped after ${Math.round(Number(walk[1]) / 1000)} s)`;
+  const walk = notes.map((n) => /walk stopped after (\d+) ms(: the hub did not answer in time[^—]*)?\s*[—-]+\s*not complete:\s*(.+)$/.exec(n)).find((m) => m !== null);
+  if (walk) return `${base} — not complete: ${walk[3]!.trim()} missing (${walk[2] !== undefined ? 'the plant\'s hub was busy, ' : ''}UNS-as-Code stopped after ${Math.round(Number(walk[1]) / 1000)} s)`;
   return notes.length > 0 ? `${base} — not complete: ${notes.join('; ')}` : `${base} — not complete (UNS-as-Code marked the record incomplete)`;
 }
+
+/** whether only a part of the broker is read so far: its scan still runs, or a stream was read from a sample. A source not seen in that part
+ *  is "not seen" — that it sends nothing is said only of a broker read whole, or of a source asked for by name */
+export const brokerReadInPart = (info: { scan?: { state: string } | undefined; partial?: readonly unknown[] | undefined } | undefined): boolean => info?.scan?.state === 'scanning' || (info?.partial?.length ?? 0) > 0;
 
 export function createHandlers(env: HandlerEnv = {}): Handlers {
   let fillHook: ((tool: string) => void) | undefined;
@@ -358,21 +364,24 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
   }
   let offline: { model: { model: Model; site: string }; session: Session } | undefined;
   let heroPick: { model: { model: Model; site: string }; id: string; live: boolean } | undefined;
-  let gapsCache: { at: number; session: Session | undefined; gaps: Gap[] } | undefined;
   // 0.7.2-j J5c: a record's versions, asked once per record and connection for 30 s (the source panel redraws every second)
   const historyCache = new Map<string, { at: number; conn: Connector; out: Awaited<ReturnType<ExplorerApi['recordHistory']>> }>();
   // 0.2.18 R0218-MAPPINGS-FAST: the part of mappings() that comes from the model alone, kept per model and site
   let mappingsOf: { model: Model; site: string; sources: ReturnType<typeof mappingIndex>; coverage: ReturnType<typeof coverage>; props: Record<string, { name: string; role?: string }[]> } | undefined;
-  // own morning run 24.11.2026: Claude's model_gaps timed out three times — each call computed the gaps anew over every record (a day of
-  // confirmations loaded); one computation is shared by the calls that come while it runs and kept two minutes for the tools
-  let gapsShared: { at: number; p: Promise<Gap[]> } | undefined;
-  function gapsForTools(): Promise<Gap[]> {
-    if (gapsShared !== undefined && Date.now() - gapsShared.at < GAPS_KEEP_MS) return gapsShared.p;
-    const p = computeGaps();
-    gapsShared = { at: Date.now(), p };
-    p.catch(() => { gapsShared = undefined; });
-    return p;
+  // the gaps read every record and topic, so one computation is shared by all who ask while it runs and kept for a while after. It belongs to
+  // the session, connection, model and site it was made for: after a reconnect or another model it answers nobody
+  let gapsRun: { p: Promise<Gap[]>; doneAt: number | undefined; session: Session | undefined; conn: Connector | undefined; model: Model | undefined; site: string | undefined } | undefined;
+  /** the model gaps, not older than keepMs: Gaps shows them fresh, Claude's tools ask often and take older ones */
+  function gapsWithin(keepMs: number): Promise<Gap[]> {
+    const cur = session?.model();
+    const g = gapsRun;
+    if (g !== undefined && g.session === session && g.conn === connected && g.model === cur?.model && g.site === cur?.site && (g.doneAt === undefined || Date.now() - g.doneAt < keepMs)) return g.p;
+    const run: NonNullable<typeof gapsRun> = { p: computeGaps(), doneAt: undefined, session, conn: connected, model: cur?.model, site: cur?.site };
+    gapsRun = run;
+    run.p.then(() => { run.doneAt = Date.now(); }, () => { if (gapsRun === run) gapsRun = undefined; });
+    return run.p;
   }
+  const gapsForTools = (): Promise<Gap[]> => gapsWithin(GAPS_KEEP_MS);
   async function computeGaps(): Promise<Gap[]> {
     const cur = session?.model();
     const index = session?.records();
@@ -421,7 +430,7 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
     // 0.3.0 (QA compare runs, profiled: 4–6 s in one go over ~250 k records while Compare answered): the record gaps let the event loop through
     await warmFollow(session);
     const rgaps = await recordGapsAsync({ model: cur.model, site: cur.site, index, programs, partial });
-    return [...await modelGapsAsync({ model: cur.model, site: cur.site, topics, connectedUrl: url, partial: (info?.partial?.length ?? 0) > 0, ...(checked ? { checked } : {}) }), ...rgaps, ...joins];
+    return [...await modelGapsAsync({ model: cur.model, site: cur.site, topics, connectedUrl: url, partial: brokerReadInPart(info), ...(checked ? { checked } : {}) }), ...rgaps, ...joins];
   }
   // the kinds the connector read only in part (a big hub: the newest share), by the source their records resolve to
   function partialBySource(): Record<string, { read: number; total: number }> {
@@ -542,8 +551,12 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
     if (sessionTimer !== undefined) { clearTimeout(sessionTimer); sessionTimer = undefined; }
     if (s !== undefined) await s.stop();
   }
+  // counts the connect calls: two that overlap both pass disconnect() while nothing is open yet, so the one that is not the newest when its
+  // start returns must stop its own session instead of overwriting the newer one
+  let connectSeq = 0;
   const self: Handlers = {
     async connect(raw: ConnectRequest): Promise<ConnectResult> {
+      const mine = ++connectSeq;
       const req = connectRequest(raw);
       if (req === undefined) return { ok: false, reason: 'other', message: 'a connection needs a broker kind and a URL' };
       if (urlHasLogin(req.url)) return { ok: false, reason: 'other', message: LOGIN_IN_URL };
@@ -582,6 +595,7 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
         if (e instanceof ConnectError) return { ok: false, reason: e.reason, message: e.message };
         return { ok: false, reason: 'other', message: (e as Error).message };
       }
+      if (mine !== connectSeq) { await s.stop().catch(() => undefined); return { ok: false, reason: 'other', message: 'a newer connection was started' }; }
       if (model !== undefined) s.setModel(model.model, model.site);
       session = s;
       connected = connector;
@@ -1092,11 +1106,7 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
       return explainDecision({ topic, payload, receivedAt: t.samples.at(-1)?.receivedAt ?? 0 }, ctx);
     },
     async gaps(): Promise<Gap[]> {
-      // computed at most every 15 s: on a hub it reads every record and topic
-      if (gapsCache !== undefined && gapsCache.session === session && Date.now() - gapsCache.at < 15000) return gapsCache.gaps;
-      const result = await computeGaps();
-      gapsCache = { at: Date.now(), session, gaps: result };
-      return result;
+      return gapsWithin(GAPS_FRESH_MS);
     },
     // 0.2.19 (18.11.2026): the MCP / Claude tab — the host's state, the model and broker it answers from, the last calls (arguments only)
     mcpStatus,
@@ -1278,7 +1288,13 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
     if (hNotes.length > 0) out.push({ name: 'historian-notes.txt', rows: hNotes.length, text: hNotes.join('\n') + '\n' });
     return out;
   }
+  // Whatever a run opened on disk (the period store, the large system exports, the exports a work record replaced) is removed on every way
+  // out of it — an early return or a throw as well as the normal end; closing and dropping twice does no harm.
   async function startRun(q: string): Promise<{ ok: true } | { ok: false; message: string }> {
+    const held: { period?: PeriodStore; exports: () => ExportFile[]; discarded: ExportFile[] } = { exports: () => [], discarded: [] };
+    try { return await startRunBody(q, held); } finally { held.period?.close(); dropExports([...held.exports(), ...held.discarded]); }
+  }
+  async function startRunBody(q: string, held: { period?: PeriodStore; exports: () => ExportFile[]; discarded: ExportFile[] }): Promise<{ ok: true } | { ok: false; message: string }> {
     if (env.claude === undefined) return { ok: false, message: 'Compare runs in the desktop app' };
     // owner 21.11.2026 („brauchen wir das plant context für claude oben rechts?“): the live comparison needs it on — it switches it on
     // itself instead of refusing (the switch is only for the Claude Desktop ways and is hidden in the live view)
@@ -1295,6 +1311,7 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
     // so a comparison never holds the whole period in memory: the ~200 k records of a period go to a file on disk while they are
     // read (period-store.ts); each is read back only where a file is written (the same records, the same files)
     const period = createPeriodStore();
+    held.period = period;
     const readPeriod = (id: string, from: number) => (s.readSource !== undefined
       ? s.readSource(id, { from }, (r) => period.put(r))
       : s.loadSource(id, { from })).catch(() => undefined);
@@ -1324,6 +1341,7 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
       // of memory (own run 23.11.: a whole day of each source, heap exhausted); a source belongs to a class when its records carry that label
       const period = periodOf(head);
       if (period !== undefined && period.classes.length > 0) {
+        await s.records()?.settle?.();
         const srcIds = [...new Set((s.records()?.all() ?? []).filter((r) => r.label !== undefined && period.classes.includes(r.label)).map((r) => r.sourceId))];
         const st = step(`${period.classes.join(', ')} since ${new Date(period.from).toISOString().slice(0, 16)}Z (the report's period, left and right)`);
         let n = 0;
@@ -1337,9 +1355,13 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
     // Both Compare lanes are built from ONE snapshot of the session's records, taken now. Read twice from the live session (this lane
     // now, the export lane minutes later) a record that changed in between gave the two answers two different figures. Period records
     // received after this moment are left out for the same reason.
+    // The question's records were just loaded, whole sources of them: the index puts them in order in steps before the snapshot reads them —
+    // in one piece that held the window for up to a second.
+    await s.records()?.settle?.();
     const snapshotAt = Date.now();
     const snapshot = s.records()?.all() ?? [];
     const files = await systemExports(s, model.model, model.site, undefined, asOfPeriod(period.values(), snapshotAt), snapshot);
+    held.exports = () => files;
     // the bridge to Claude for Manufacturing's compute engine waits on UNSaC's window query as the work record waits on its record query.
     // One after the other, a busy hub cost 125 s each ("Prepared in 320 s", QA review 0.3.1); the bridge needs only the records loaded
     // above, so it is asked now, beside the work record, and taken where the two sessions are prepared
@@ -1354,6 +1376,7 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
     // 0.2.22 rc8 (owner 21.11.2026: „claude for manufacturing ursprung gegen unser konzept“, „nicht stillschweigend“): the left lane gets
     // the exports a user pulls (per system the records with the key, the historian's signals under the raw machine names), shown openly
     let plainFiles: ExportFile[] | undefined;
+    held.exports = () => [...files, ...(plainFiles ?? [])];
     let recordOf: Record<string, unknown> | undefined;
     // why UNSaC gave no work record while preparing (QA review rc2: a hub TIMEOUT — the evaluation then said "no work record" while the
     // plant lane's own work_record call minutes later got it)
@@ -1362,6 +1385,12 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
     // "not built: TIMEOUT" while the answers were checked against the record asked again)
     let recordStep: PrepStep | undefined;
     let recipe: CompareInputs['recipe'] = [];
+    // a file the work record gives replaces the system export of the same name (the replaced one is dropped with the run); else it is added
+    const placeRecordFile = (f: ExportFile): void => {
+      const i = files.findIndex((x) => x.name === f.name);
+      if (i >= 0) held.discarded.push(files[i]!);
+      if (i >= 0) files[i] = f; else files.push(f);
+    };
     const wrSpec = (bridgeSpec as unknown as { workRecords?: Record<string, { spec: string; anchorType: string }> }).workRecords?.[qObj?.id ?? ''];
     const wrId = qObj?.anchor !== undefined ? String(qObj.anchor.args['order'] ?? qObj.anchor.args['id'] ?? qObj.anchor.args['element'] ?? '') : model.site;
     const ctxR = wrSpec !== undefined ? ctx0 ?? mcpContext() : undefined;
@@ -1380,7 +1409,7 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
       }
       if (wr.result !== undefined) {
         const rf = recordFiles(wr.result);
-        for (const f of rf.both) { const i = files.findIndex((x) => x.name === f.name); if (i >= 0) files[i] = f; else files.push(f); fromRecord.add(f.name); }
+        for (const f of rf.both) { placeRecordFile(f); fromRecord.add(f.name); }
         // the signals view: one signals query per machine as the record asks it (every page), one file for both lanes
         await addSignalsView(ctxR, rf.signalRequests, files);
         // the model's own findings ready before Claude asks for them (model_gaps)
@@ -1416,8 +1445,10 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
           periodPool.push({ sourceId: r.sourceId, id: r.id, data: JSON.parse(r.load()) as Record<string, unknown> });
         }
         const pool = exportPool(recordEntries, periodPool, snapshot);
-        const ux = await userExportsAsync(systems, keys, Date.now(), pool, caseWin);
-        recipe = ux.recipe;
+        const span = qObj?.window;
+        const asked = span !== undefined && plantSite !== undefined ? { from: Date.parse(span.from), to: Date.parse(span.to), timeField: recordTimeFields(plantSite, plantModel.profiles, wrSpec.spec), via: recordViaSources(plantSite, plantModel.profiles, wrSpec.spec) } : undefined;
+        const ux = await userExportsAsync(systems, keys, Date.now(), pool, caseWin, asked);
+        recipe = withRecordCounts(ux.recipe, recordOf);
         plainFiles = [...ux.files];
         exStep.detail = `${ux.files.reduce((a, f) => a + f.rows, 0).toLocaleString('en')} rows from ${ux.files.length} system${ux.files.length === 1 ? '' : 's'}`;
         // the site (morning report, machine names): a user exports every system whole — the record's views (names, window sums, signals)
@@ -1464,6 +1495,7 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
     // scripts over 19,000 customer orders and 18,000 quants ran into the time limit). The site questions keep the whole systems.
     if (recordDone && wrSpec?.anchorType !== 'Site') {
       const keep = files.filter((f) => fromRecord.has(f.name) || /^machine-signals/.test(f.name));
+      held.discarded.push(...files.filter((f) => !keep.includes(f)));
       files.length = 0; files.push(...keep);
     }
     await breathe();
@@ -1486,7 +1518,7 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
           ...(bridge?.files ?? []).map((f) => ({ name: f.name, rows: f.rows, what: f.name.startsWith('work-record') ? 'ISA-95 work record (paths)' : 'Claude for Manufacturing bridge' })),
           { name: 'MCP uns-explorer', rows: 0, what: 'UNS-as-Code tools: work_record, signals, limits, names' }],
         recipe,
-        ...(recordOf !== undefined && wrSpec !== undefined ? { record: recordInput(wrSpec.spec, wrId, recordOf) } : {}),
+        ...(recordOf !== undefined && wrSpec !== undefined ? { record: recordInput(wrSpec.spec, wrId, withKeyShortfall(recordOf, recipe)) } : {}),
       };
     } catch (e) { period.close(); dropExports([...files, ...(plainFiles ?? [])]); return { ok: false, message: `the sessions' folders could not be made: ${(e as Error).message}` }; }
     // the lanes hold their files now: the period's records and the large exports on disk are removed
@@ -1521,24 +1553,35 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
         return a.result !== undefined || a.unknown.some((u) => /records have that key/.test(u.reason));
       };
       const exists = (id: string): Promise<boolean | 'anchor'> => { let p = asked.get(id); if (p === undefined) { p = exists0(id); asked.set(id, p); } return p; };
+      // the record asked again once both answers are done; false when UNSaC still cannot build it (the check then says so)
+      const askRecordAgain = async (st: Awaited<typeof r.done>): Promise<boolean> => {
+        const again = await cx.workRecord!(recordRequest(spec, wrId, qObj));
+        if (again.result === undefined) { r.annotate({ checking: false, claimsNote: `No work record to check the answers against: UNS-as-Code could not build it (${again.unknown.map((u) => u.reason).join('; ') || recordWhy}).` }); return false; }
+        rec = again.result;
+        if (recordStep !== undefined) recordStep.detail = `built after the answers: ${recordCountDetail(rec)}`;
+        r.annotate({ checking: false, ...(st.inputs !== undefined ? { inputs: { ...st.inputs, record: recordInput(spec.spec, wrId, withKeyShortfall(rec, recipe)) } } : {}) });
+        return true;
+      };
       if (recordOf === undefined) r.annotate({ checking: true });
       void r.done.then(async (st) => {
         try {
-          if (recordOf === undefined) {
-            const again = await cx.workRecord!(recordRequest(spec, wrId, qObj));
-            if (again.result === undefined) { r.annotate({ checking: false, claimsNote: `No work record to check the answers against: UNS-as-Code could not build it (${again.unknown.map((u) => u.reason).join('; ') || recordWhy}).` }); return; }
-            rec = again.result;
-            if (recordStep !== undefined) recordStep.detail = `built after the answers: ${recordCountDetail(rec)}`;
-            r.annotate({ checking: false, ...(st.inputs !== undefined ? { inputs: { ...st.inputs, record: recordInput(spec.spec, wrId, rec) } } : {}) });
-          }
+          if (recordOf === undefined && !(await askRecordAgain(st))) return;
           anchorEl = typeof (rec['anchor'] as { id?: unknown } | undefined)?.id === 'string' ? cx.elementOf(String((rec['anchor'] as { id: string }).id)) : undefined;
-          const plain = await claimCheck(st.lanes.plain.text, rec, exists);
-          const plant = await claimCheck(st.lanes.plant.text, rec, exists);
+          // each lane against its own files: an ID one side read in its exports is no invention of that side
+          const givenTo = (lane: 'plain' | 'plant') => (ids: readonly string[]) => idsInFiles(lanes[lane], (st.inputs?.[lane] ?? []).filter((f) => f.rows > 0).map((f) => f.name), ids);
+          const plain = await claimCheck(st.lanes.plain.text, rec, exists, undefined, givenTo('plain'));
+          await breathe();
+          const plant = await claimCheck(st.lanes.plant.text, rec, exists, undefined, givenTo('plant'));
+          await breathe();
           // owner 22.11.2026: the core facts of the case from the record, and whether each answer states them — the same rule for both
           // 0.3.0 (QA journey on rc4: the app froze 24 s here — factCheck asks for the machine of every value of a 7,577-entry record): a lookup
           // in the model's name table, no resolve_name answer made per value
           const machineOf = (raw: string) => cx.elementOf(raw);
-          r.annotate({ claims: { plain, plant }, facts: { plain: factCheck(st.lanes.plain.text, rec, machineOf), plant: factCheck(st.lanes.plant.text, rec, machineOf) } });
+          // a type the record holds fewer of than the ERP gives by the same key is marked not whole, so it gives no count to score
+          const recWithShortfall = withKeyShortfall(rec, recipe);
+          // in slices, one answer after the other: both in one go held the app's window for as long as they take together
+          const facts = { plain: await factCheckAsync(st.lanes.plain.text, recWithShortfall, machineOf), plant: await factCheckAsync(st.lanes.plant.text, recWithShortfall, machineOf) };
+          r.annotate({ claims: { plain, plant }, facts });
         } catch (e) { r.annotate({ checking: false, claimsNote: `the check could not run: ${(e as Error).message}` }); }
       });
     }

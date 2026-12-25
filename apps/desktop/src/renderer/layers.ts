@@ -1,8 +1,8 @@
-// 0.3.0 view D: every class of the model in the three layers the owner names — Use Cases (what it is for), Process context (how it
-// connects), Resource context (what exists). A click on a class lights it and everything it connects to in every layer; beside it the
-// links are told in words. The layout follows the approved canvas (board D-all). Layers are not git folders: a class's own `layer`
-// field (0.3.0 P1) decides, else the table in layer-table.ts. The toggle shows the same classes the way the norm sorts them: ISA-95 by
-// part, ISA-88, and the extensions the norm does not have (owner 27.11.: the norm is right, a user thinks in layers — show both).
+// Layered view of the Model Explorer: every class sits in one of three layers — Use Cases (what it is for), Process context (how it
+// connects), Resource context (what exists). Picking a class lights it and everything it connects to in every layer; beside it the
+// links are told in words. Layers are not folders of the model repository: a class's own `layer` field decides, else the table in
+// layer-table.ts. The toggle shows the same classes the way the norm sorts them: ISA-95 by part, ISA-88, and the extensions the norm
+// does not have — the norm stays the reference, while a user thinks in layers, so both views are offered.
 import type { ModelMap, MapLink, MapCard, Domain } from '@uns-explorer/ontology';
 import { esc, own } from './panels.ts';
 import { LAYER_GROUP_OF } from './layer-table.ts';

@@ -26,6 +26,58 @@ export function followRecordAsync(session: Session, sourceId: string, id: string
   return drainAsync(followSteps(session, sourceId, id, maxDepth));
 }
 
+type Pending = { record: BusinessRecord; depth: number; via?: FollowStep['via'] };
+
+const keyOf = (r: BusinessRecord) => `${r.sourceId}/${r.id}`;
+
+type Links = ReturnType<typeof linksOf>;
+
+function stepOf(session: Session, { record, depth, via }: Pending, links: Links): FollowStep {
+  const step: FollowStep = {
+    key: keyOf(record),
+    sourceId: record.sourceId,
+    id: record.id,
+    keyValue: record.keyValue,
+    depth,
+    links: links.map((l): FollowLink => ({
+      basis: l.basis,
+      ...(l.reverse ? { reverse: true } : {}),
+      ...(l.external !== undefined ? { external: l.external } : {}),
+      relation: l.relation,
+      direction: l.direction,
+      field: l.field,
+      value: l.value,
+      targetIdProp: l.targetIdProp,
+      found: l.found,
+      targets: [...l.records.map(keyOf), ...l.instances.map((i) => `instance:${i.id}`)],
+      ...(l.problem !== undefined ? { problem: l.problem } : {}),
+      ...(l.loadFrom !== undefined ? { loadFrom: l.loadFrom } : {}),
+    })),
+    receivedAt: record.receivedAt,
+    topic: record.topic,
+    eventType: record.eventType,
+    data: record.data,
+    ...(record.label !== undefined ? { label: record.label } : {}),
+    ...(via !== undefined ? { via } : {}),
+  };
+  const isa = isa95(session, record.sourceId);
+  if (isa !== undefined) step.isa95 = isa;
+  return step;
+}
+
+/** the records one step leads on to that no earlier step has taken, queued for the next level */
+function queueNext(step: FollowStep, links: Links, via: Pending['via'], depth: number, seen: Set<string>, next: Pending[]): void {
+  for (const l of links) {
+    if (via?.direction === 'out' && l.direction === 'in') continue;
+    for (const r of l.records) {
+      const k = keyOf(r);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      next.push({ record: r, depth: depth + 1, via: { from: step.key, relation: l.relation, basis: l.basis, direction: l.direction, field: l.field } });
+    }
+  }
+}
+
 /** the follow as steps: it yields after each record it has read the links of, so a caller can let the event loop through */
 export function* followSteps(session: Session, sourceId: string, id: string, maxDepth: number): Generator<void, FollowStep[] | undefined> {
   const cur = session.model();
@@ -34,58 +86,18 @@ export function* followSteps(session: Session, sourceId: string, id: string, max
   const start = index.get(sourceId, id);
   if (!start) return undefined;
 
-  const keyOf = (r: BusinessRecord) => `${r.sourceId}/${r.id}`;
   const seen = new Set<string>([keyOf(start)]);
   const steps: FollowStep[] = [];
-  let level: { record: BusinessRecord; depth: number; via?: FollowStep['via'] }[] = [{ record: start, depth: 0 }];
+  let level: Pending[] = [{ record: start, depth: 0 }];
 
   while (level.length > 0) {
-    const next: typeof level = [];
-    for (const { record, depth, via } of level) {
-      const links = linksOf(record, index, cur.model, cur.site);
-      const step: FollowStep = {
-        key: keyOf(record),
-        sourceId: record.sourceId,
-        id: record.id,
-        keyValue: record.keyValue,
-        depth,
-        links: links.map((l): FollowLink => ({
-          basis: l.basis,
-          ...(l.reverse ? { reverse: true } : {}),
-          ...(l.external !== undefined ? { external: l.external } : {}),
-          relation: l.relation,
-          direction: l.direction,
-          field: l.field,
-          value: l.value,
-          targetIdProp: l.targetIdProp,
-          found: l.found,
-          targets: [...l.records.map(keyOf), ...l.instances.map((i) => `instance:${i.id}`)],
-          ...(l.problem !== undefined ? { problem: l.problem } : {}),
-          ...(l.loadFrom !== undefined ? { loadFrom: l.loadFrom } : {}),
-        })),
-        receivedAt: record.receivedAt,
-        topic: record.topic,
-        eventType: record.eventType,
-        data: record.data,
-        ...(record.label !== undefined ? { label: record.label } : {}),
-        ...(via !== undefined ? { via } : {}),
-      };
-      const isa = isa95(session, record.sourceId);
-      if (isa !== undefined) step.isa95 = isa;
+    const next: Pending[] = [];
+    for (const pending of level) {
+      const links = linksOf(pending.record, index, cur.model, cur.site);
+      const step = stepOf(session, pending, links);
       steps.push(step);
       yield;
-
-      if (depth < maxDepth) {
-        for (const l of links) {
-          if (via?.direction === 'out' && l.direction === 'in') continue;
-          for (const r of l.records) {
-            const k = keyOf(r);
-            if (seen.has(k)) continue;
-            seen.add(k);
-            next.push({ record: r, depth: depth + 1, via: { from: step.key, relation: l.relation, basis: l.basis, direction: l.direction, field: l.field } });
-          }
-        }
-      }
+      if (pending.depth < maxDepth) queueNext(step, links, pending.via, pending.depth, seen, next);
     }
     level = next;
   }
@@ -94,6 +106,24 @@ export function* followSteps(session: Session, sourceId: string, id: string, max
 
 // SEC-9 (audit 0.2.14 #9): the missing targets Follow asks the broker for in one round, at most
 const LOAD_PER_ROUND = 100;
+
+/** the missing targets of the steps that lead on, at most LOAD_PER_ROUND, none handed to the broker before */
+function wantedTargets(steps: FollowStep[], maxDepth: number, handed: Set<string>): Map<string, { sourceId: string; id: string }> {
+  const wanted = new Map<string, { sourceId: string; id: string }>();
+  for (const st of steps) {
+    if (wanted.size >= LOAD_PER_ROUND) break;
+    if (st.depth >= maxDepth) continue;
+    for (const l of st.links) addWanted(wanted, l, handed);
+  }
+  return wanted;
+}
+
+function addWanted(wanted: Map<string, { sourceId: string; id: string }>, l: FollowLink, handed: Set<string>): void {
+  for (const from of l.loadFrom ?? []) {
+    const k = `${from}\u0000${l.value}`;
+    if (wanted.size < LOAD_PER_ROUND && !handed.has(k)) wanted.set(k, { sourceId: from, id: l.value });
+  }
+}
 
 /** UX-F2 (0.2.14, owner 11.11.2026 "ja": Follow loads a target it misses). Follow as followRecord; then what a step that leads on
  *  (depth < maxDepth) misses and says where it would come from (loadFrom) is asked from the broker by id (session.loadRecords), and
@@ -106,15 +136,7 @@ export async function followRecordLoading(session: Session, sourceId: string, id
   let steps = await followRecordAsync(session, sourceId, id, maxDepth);
   const handed = new Set<string>();
   for (let round = 0; round < maxDepth && steps !== undefined; round++) {
-    const wanted = new Map<string, { sourceId: string; id: string }>();
-    for (const st of steps) {
-      if (wanted.size >= LOAD_PER_ROUND) break;
-      if (st.depth >= maxDepth) continue;
-      for (const l of st.links) for (const from of l.loadFrom ?? []) {
-        const k = `${from}\u0000${l.value}`;
-        if (wanted.size < LOAD_PER_ROUND && !handed.has(k)) wanted.set(k, { sourceId: from, id: l.value });
-      }
-    }
+    const wanted = wantedTargets(steps, maxDepth, handed);
     if (wanted.size === 0) break;
     for (const k of wanted.keys()) handed.add(k);
     if ((await session.loadRecords([...wanted.values()])) > 0) steps = await followRecordAsync(session, sourceId, id, maxDepth);

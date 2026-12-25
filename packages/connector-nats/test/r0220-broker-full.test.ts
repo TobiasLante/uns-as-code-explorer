@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import { connect } from 'nats';
 import { ConnectError } from '@uns-explorer/connector-api';
 import * as nats from '../src/index.ts';
+import { natsReady } from './nats-ready.ts';
 
 const IMAGE = 'nats:2.10-alpine';
 const sh = (cmd: string, args: string[]) => execFileSync(cmd, args, { encoding: 'utf8' }).trim();
@@ -35,11 +36,10 @@ const refusals = (id: string) => (sh('docker', ['logs', id]) + '\n' + execFileSy
 async function freePort(): Promise<number> {
   return await new Promise((res) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = (s.address() as { port: number }).port; s.close(() => res(p)); }); });
 }
-async function ready(id: string) { for (let i = 0; i < 100; i++) { const l = execFileSync('docker', ['logs', id], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); if (/Server is ready|Listening for client/.test(l)) return; await wait(100); } }
 async function capped(port: number): Promise<string> {
   const id = sh('docker', ['run', '-d', '-p', `127.0.0.1:${port}:4222`, '-v', `${conf}:/c:ro`, IMAGE, '-c', '/c/n.conf']);
   ids.push(id);
-  await ready(id);
+  await natsReady(id);
   return id;
 }
 

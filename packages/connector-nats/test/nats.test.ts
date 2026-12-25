@@ -11,6 +11,7 @@ import { connect } from 'nats';
 import type { Message } from '@uns-explorer/core';
 import { ConnectError } from '@uns-explorer/connector-api';
 import { createNatsConnector, connectErrorReason } from '../src/index.ts';
+import { natsReady } from './nats-ready.ts';
 
 const IMAGE = 'nats:2.10-alpine';
 const hubRoot = join(import.meta.dirname, '..', '..', '..', 'fixtures', 'hub');
@@ -22,10 +23,7 @@ async function server(...args: string[]): Promise<string> {
   const id = sh('docker', ['run', '-d', '--rm', '-p', '127.0.0.1::4222', ...(certs ? ['-v', `${certs}:/c:ro`] : []), IMAGE, ...args]);
   containers.push(id);
   const port = sh('docker', ['port', id, '4222']).split('\n')[0]!.split(':').at(-1)!;
-  for (let i = 0; i < 50; i++) {
-    if (sh('docker', ['logs', id]).includes('Server is ready') || sh('docker', ['logs', id]).includes('Listening for client')) break;
-    await new Promise((r) => setTimeout(r, 100));
-  }
+  await natsReady(id);
   return `127.0.0.1:${port}`;
 }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));

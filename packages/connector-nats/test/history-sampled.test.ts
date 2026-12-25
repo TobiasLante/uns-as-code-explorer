@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { connect } from 'nats';
 import type { Message } from '@uns-explorer/core';
 import { createNatsConnector } from '../src/index.ts';
+import { natsReady } from './nats-ready.ts';
 
 const sh = (cmd: string, args: string[]) => execFileSync(cmd, args, { encoding: 'utf8' }).trim();
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -44,7 +45,7 @@ before(async () => {
   chmodSync(join(dir, 'nats.conf'), 0o644);
   id = sh('docker', ['run', '-d', '--rm', '-p', '127.0.0.1::4222', '-v', `${dir}:/c:ro`, 'nats:2.10-alpine', '-c', '/c/nats.conf']);
   for (let i = 0; ; i++) { try { url = `127.0.0.1:${sh('docker', ['port', id, '4222']).split('\n')[0]!.split(':').at(-1)!}`; break; } catch (e) { if (i > 50) throw e; await wait(100); } }
-  for (let i = 0; i < 80 && !sh('docker', ['logs', id]).includes('Server is ready'); i++) await wait(100);
+  await natsReady(id);
 });
 after(() => {
   try { sh('docker', ['rm', '-f', id]); } catch { /* gone */ }

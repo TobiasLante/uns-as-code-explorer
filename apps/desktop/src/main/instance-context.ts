@@ -3,6 +3,8 @@
 // and the work record specifications that touch it. Pure: it reads the loaded model only, never the broker or the git.
 import type { Model, Profile, JsonObject, Json } from '@uns-explorer/model-git';
 
+/** One machine limit for the instance view: the setting, its band, and whether it comes from the instance's own settings or the class default. */
+/** One machine limit for the instance view: the setting, its band, and whether it comes from the instance's own settings or the class default. */
 export interface LimitRow {
   /** the setting, e.g. capability:peak_pressure */
   ref: string;
@@ -21,12 +23,16 @@ export interface LimitRow {
   /** where an own band comes from (the settings file's toleranceSource); a class default has none here */
   toleranceSource?: string;
 }
+/** One recipe that can bind to this instance, with its scope (machine or class) and parked state. */
+/** One recipe that can bind to this instance, with its scope (machine or class) and parked state. */
 export interface RecipeRow {
   recipeId: string; name?: string; article?: string; setup?: string; version?: string; file: string;
   /** machine: the recipe names this machine; class: it binds to every machine of the class */
   scope: 'machine' | 'class';
   parked: boolean; parkedReason?: string;
 }
+/** One work record specification that touches this instance, with how it reaches it (anchor, chain, or names). */
+/** One work record specification that touches this instance, with how it reaches it (anchor, chain, or names). */
 export interface WorkRecordRow {
   id: string; version?: string; description?: string; file: string;
   /** anchor: the record starts at a machine like this; chain: it collects a type with an equipment edge to it; names: the site's names */
@@ -34,6 +40,8 @@ export interface WorkRecordRow {
   /** for chain: the contract triples that reach the machine, e.g. "SegmentResponse ACTUAL_EQUIPMENT" */
   via?: string[];
 }
+/** Everything the model says about one instance beyond its live values: its class, settings, limits, recipes, and work records. */
+/** Everything the model says about one instance beyond its live values: its class, settings, limits, recipes, and work records. */
 export interface InstanceContext {
   id: string;
   classId?: string; className?: string;

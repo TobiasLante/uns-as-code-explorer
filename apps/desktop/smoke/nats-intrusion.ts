@@ -241,13 +241,15 @@ if (nc) {
   };
   const now = Date.now();
   const junk = 'qa-intrusion-junk-'.repeat(Math.ceil(61440 / 18)).slice(0, 61440);
+  // UNSaC cuts any asked budget to its own limit (WINDOW_MAX_MS, 120 s) and answers then; the rest is the way through the demo's gate
+  const WINDOW_ANSWER_MS = 135000;
   const probes: [string, string, string, number][] = [
     ['invalid JSON → model', 'unsac.query.model', '{"op":"files",', 15000],
     ['files page -1 → model', 'unsac.query.model', JSON.stringify({ op: 'files', page: -1 }), 15000],
     ['files path traversal → model', 'unsac.query.model', JSON.stringify({ op: 'files', path: '../../etc/passwd' }), 15000],
     ['60 KB junk → model', 'unsac.query.model', junk, 15000],
     ['invalid JSON → window', 'unsac.query.window', '{"class":', 15000],
-    ['budgetMs 1e12 over 10 years → window', 'unsac.query.window', JSON.stringify({ class: 'BdeConfirmation', from: new Date(now - 10 * 365.25 * 86400e3).toISOString(), to: new Date(now).toISOString(), time: 'actual_end_time', count: true, budgetMs: 1e12 }), 30000],
+    ['budgetMs 1e12 over 10 years → window', 'unsac.query.window', JSON.stringify({ class: 'BdeConfirmation', from: new Date(now - 10 * 365.25 * 86400e3).toISOString(), to: new Date(now).toISOString(), time: 'actual_end_time', count: true, budgetMs: 1e12 }), WINDOW_ANSWER_MS],
   ];
   if (stop) check('I8 malformed requests answered cleanly', false, 'medium', { skipped: stop });
   else {

@@ -12,6 +12,7 @@ import { connect, credsAuthenticator } from 'nats';
 import type { Message } from '@uns-explorer/core';
 import { ConnectError } from '@uns-explorer/connector-api';
 import { createNatsConnector } from '../src/index.ts';
+import { natsReady } from './nats-ready.ts';
 
 (globalThis as { WebSocket?: unknown }).WebSocket ??= WsShim;
 
@@ -49,7 +50,7 @@ before(async () => {
   const port = async (p: string) => { for (let i = 0; ; i++) { try { return sh('docker', ['port', id, p]).split('\n')[0]!.split(':').at(-1)!; } catch (e) { if (i > 50) throw e; await wait(100); } } };
   tcp = `127.0.0.1:${await port('4222')}`;
   ws = `127.0.0.1:${await port('8080')}`;
-  for (let i = 0; i < 80 && !sh('docker', ['logs', id]).includes('Server is ready'); i++) await wait(100);
+  await natsReady(id);
 });
 after(() => {
   try { sh('docker', ['rm', '-f', id]); } catch { /* gone */ }

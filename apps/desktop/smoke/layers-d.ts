@@ -1,9 +1,9 @@
-// 0.3.0 view D in the REAL page: the Model Explorer shows every class of the model over the broker
-// in the three layers; a click on a class lights it and what it connects to, the panel tells the links in words; a click on a link opens
-// that class; a click on the empty canvas clears. Base: smoke/broker-model.ts (same start, same broker). A broker with UNSaC's unsac.query.model (UNSaC 0.8.1 M1) — the demo, or a local one with the responder — then the start as a
-// person has it: the saved model is the OLD default (the git on GitHub), the page connects and opens the model by itself; the Model
-// Explorer shows the plant, and nothing on the page names the git, GitHub or "next".
-//   BROKER=nats://… [ACCESS_KEY=…] PROBE_OUT=<dir> node --import tsx smoke/broker-model.ts      (needs `node build.mjs` first)
+// Smoke test for the layered Model Explorer (view D) in the real page: it checks that every class is drawn once in three layers,
+// that a click lights the class and its links, that the panel states the links in words, that a click on a link opens that class,
+// and that a click on empty canvas clears the focus.
+// Setup: the broker must answer unsac.query.model; the saved settings hold the old default model source, so the page has to
+// switch to the broker model on its own. The Model Explorer then shows the plant, and nothing on the page names the git, GitHub or "next".
+//   BROKER=nats://… [ACCESS_KEY=…] PROBE_OUT=<dir> node --import tsx smoke/layers-d.ts   (run `node build.mjs` first)
 import { chromium } from 'playwright-core';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
@@ -65,6 +65,8 @@ for (const width of [1440, 1008]) {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'index.html')).href);
   await page.waitForTimeout(START_MS);
+  // The start dialogs (what's new, demo notice, activation) open some time after the page loads, not all at once.
+  // Close what is open, poll every 500 ms, give up after 16 passes, and never stop before pass 4 so late dialogs are caught too.
   for (let i = 0; i < 16; i++) {
     const open = await page.evaluate(() => { let n = 0; for (const sel of ['#whatsnew', '#demo-notice', '#activate']) { const d = document.querySelector(sel) as HTMLDialogElement | null; if (d?.open) { d.close(); n++; } } return n; });
     if (open === 0 && i >= 4) break;
@@ -80,6 +82,7 @@ for (const width of [1440, 1008]) {
   check(total > 0 && total === profiles, `D2 ${width}px: every class once (${total} chips, ${profiles} profiles in the head)`, { total, profiles });
   // a person clicks Job Order
   await page.click('#mx-canvas .lx-chip[data-p="SMProfile-JobOrder"]');
+  // 800 ms: the redraw after a click has to finish before the focus is read
   await page.waitForTimeout(800);
   await page.screenshot({ path: join(out, `layers-d-${width}-joborder.png`) });
   const focus = await page.evaluate(() => ({ picked: [...document.querySelectorAll('#mx-canvas .lx-chip.picked')].map((c) => c.getAttribute('data-p')),
@@ -91,6 +94,7 @@ for (const width of [1440, 1008]) {
   // a link in the panel opens that class
   const target = await page.evaluate(() => document.querySelector('#mx-panel .lx-words a[data-p]')?.getAttribute('data-p') ?? '');
   await page.click('#mx-panel .lx-words a[data-p]');
+  // 800 ms: the redraw after a click has to finish before the picked class is read
   await page.waitForTimeout(800);
   const now = await page.evaluate(() => [...document.querySelectorAll('#mx-canvas .lx-chip.picked')].map((c) => c.getAttribute('data-p')).join());
   check(target !== '' && now === target, `D6 ${width}px: a link in words opens that class (${target})`, now);
@@ -114,6 +118,7 @@ for (const width of [1440, 1008]) {
   check(back === 'uc', `D12 ${width}px: back in Layers, Work Record sits in Use Cases`, back);
   // the class view: Job Order's properties with type and ISA-95 path, then its file from the git
   await page.click('#mx-canvas .lx-chip[data-p="SMProfile-JobOrder"]');
+  // 800 ms: the redraw after a click has to finish before the focus is read
   await page.waitForTimeout(800);
   const cls = await page.evaluate(() => ({ b2mml: [...document.querySelectorAll('#mx-panel .b2mml')].map((e) => e.textContent ?? ''), types: document.querySelectorAll('#mx-panel .prop-sub').length }));
   check(cls.b2mml.some((t) => /JobOrder\.ID/.test(t)) && cls.types >= 5, `D13 ${width}px: Job Order's properties carry type and ISA-95 path (${cls.b2mml.length} paths)`, cls);

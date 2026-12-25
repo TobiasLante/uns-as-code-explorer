@@ -97,7 +97,7 @@ export const propsOf = (props: Readonly<Record<string, { name: string; role?: st
   return Array.isArray(v) ? v : [];
 };
 
-// the panel beside the map: what the profile is, its attributes, its relations declared and inverse
+// the panel beside the map: what the profile is, its attributes (with type and ISA-95 path when `details` from the class's file is given), its relations declared and inverse
 export function profilePanelHtml(g: ProfileGraph, roles: Map<string, string>, details?: Map<string, PropDetail>): string {
   const c = g.card;
   const isa = c.isa95 ? `${c.isa95.objectModel}${c.isa95.part !== undefined ? ` · Part ${c.isa95.part}` : ''}${c.isa95.level !== undefined ? ` · ${c.isa95.level}` : ''}` : '—';

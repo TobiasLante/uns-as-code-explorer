@@ -62,6 +62,7 @@ export function parseArgs(argv: string[]): Args {
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const src = parseModelSource(args.model);
+  if (src.kind === 'broker') throw new Error('the model that comes over the broker is read by the Explorer app only: name a model folder or git URL with --model');
   let repo;
   let ref = args.ref;
   if (src.kind === 'folder') repo = openRepo(src.dir, { localFirst: true });

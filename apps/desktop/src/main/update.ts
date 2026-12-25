@@ -3,7 +3,7 @@
 export const LATEST_API = 'https://api.github.com/repos/TobiasLante/uns-as-code-explorer/releases/latest';
 const PAGE = 'https://github.com/TobiasLante/uns-as-code-explorer/releases/';
 
-/** 0.2.24: while the app runs it asks again every 6 hours (a laptop that stays open for days still hears of a new version) */
+/** How often the running app checks GitHub for a new release. A laptop that stays open for days would otherwise never learn about an update that came out after startup. */
 export const UPDATE_EVERY_MS = 6 * 3600 * 1000;
 
 // major, minor, patch and the candidate number: "x.y.z-rcN" → N, a release → Infinity (a release is newer than its own candidates)
@@ -12,6 +12,7 @@ const parts = (v: string): number[] | undefined => {
   return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] !== undefined ? Number(m[4]) : Infinity] : undefined;
 };
 
+/** true when version a is strictly newer than b; a version that cannot be read gives false, so an odd tag never raises a false "update available" */
 export function newerThan(a: string, b: string): boolean {
   const x = parts(a), y = parts(b);
   if (!x || !y) return false;

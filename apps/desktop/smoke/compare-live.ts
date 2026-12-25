@@ -58,12 +58,14 @@ const closeDialogs0 = async () => { for (const d of ['#whatsnew', '#demo-notice'
 // the main process's event loop (here the probe's): the longest stall per 10 s — the app must stay responsive while it loads
 const lag = monitorEventLoopDelay({ resolution: 20 }); lag.enable();
 // the probe's own full GC for the MEM line below is no stall of the app (the app never forces one): the window's longest stall before it is
-// kept, the GC itself is not measured (K1 night 2: the probe's forced GC after a question showed as a 437 ms stall of the next one)
+// kept, the GC itself is not measured: the probe's forced GC after a question otherwise showed up as a 437 ms stall in the next window
 let carried = 0;
-// where a stall's time went (K1 night 2: 1351 ms in the QA pod right after PICK 0, never above ~350 ms on the build host): the main thread's
+// where a stall's time went (one stall of 1351 ms showed in the QA pod right after PICK 0, never above ~350 ms on the build host): the main thread's
 // own run time and its wait for a CPU (the kernel's schedstat), and the time the pod's CPU quota held the whole pod (cgroup cpu.stat). run is
 // the app's own work; wait and throttled are the machine's. Linux only — elsewhere the fields stay out
 const schedOf = (): number[] | undefined => { try { return readFileSync(`/proc/self/task/${process.pid}/schedstat`, 'utf8').trim().split(' ').map(Number); } catch { return undefined; } };
+// path of this pod's cpu.stat: cgroup v2 lists the process's group on the line starting with "0::" (the root group is "/", whose
+// files sit directly in /sys/fs/cgroup); without that line (cgroup v1, not Linux) there is no path and no throttled time
 const cpuStat = (() => { try { const own = readFileSync('/proc/self/cgroup', 'utf8').split('\n').find((l) => l.startsWith('0::'))?.slice(3); return own === undefined ? undefined : `/sys/fs/cgroup${own === '/' ? '' : own}/cpu.stat`; } catch { return undefined; } })();
 const throttledUs = (): number | undefined => { try { const m = cpuStat === undefined ? null : /throttled_usec (\d+)/.exec(readFileSync(cpuStat, 'utf8')); return m ? Number(m[1]) : undefined; } catch { return undefined; } };
 type Mark = { at: bigint; sched?: number[]; thr?: number };
@@ -76,9 +78,14 @@ const spent = (a: Mark, b: Mark): string => {
 };
 // one STALL line per gap of the event loop above 500 ms, with where its time went; the probe's own forced GC is no gap of the app
 const STALL_LINE_MS = 500;
+// gcing: the forced GC runs now; tick: the last 10 ms check; window0: the start of the current 10 s LAG window
 let gcing = false, tick = mark(), window0 = tick;
+// a 10 ms timer that arrives late shows how long the event loop was blocked: the gap between two checks minus the 10 ms it waits
+// by itself is the stall (ns / 1e6 = ms)
 setInterval(() => { const now = mark(); const gap = Number((now.at - tick.at) / 1_000_000n) - 10; if (gap > STALL_LINE_MS && !gcing) console.log('STALL', gap, 'ms', spent(tick, now)); tick = now; }, 10).unref();
 setInterval(() => { const now = mark(); console.log('LAG max', Math.round(Math.max(carried, lag.max) / 1e6), 'ms', spent(window0, now)); window0 = now; carried = 0; lag.reset(); }, 10000).unref();
+// Runs a full GC without letting its pause count as a stall: save the lag so far, pause the monitors, collect, then resume
+// (the STALL check restarts from a fresh tick once the GC's own pause is over)
 const probeGc = () => { carried = Math.max(carried, lag.max); lag.disable(); gcing = true; global.gc?.(); lag.reset(); lag.enable(); setImmediate(() => { gcing = false; tick = mark(); }); };
 // the demo notice can open late: close, wait, close again
 const closeDialogs = async () => { for (let i = 0; i < 4; i++) { await closeDialogs0(); await page.waitForTimeout(700); } };

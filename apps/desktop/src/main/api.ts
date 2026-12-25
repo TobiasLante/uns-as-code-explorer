@@ -150,8 +150,8 @@ export interface ExplorerApi {
 /** 0.2.19 (18.11.2026): one question for the comparison, German and English, and what to look for in the answer */
 /** 0.2.21 (owner 19.11.2026: "die fragen zu den 6 anthropic skills"): skill — the Claude for Manufacturing skill the question is for */
 /** 0.2.22 Q-EQ (owner 20.11.: „gleiche daten“): anchor = the record the question names, filled by key before the exports of both lanes */
-/** window: the span the question's work record is read over (from / to as ISO times) — the breakdown question's 48 h before the stop
- *  (owner 01.12.2026, K4); a question without one reads its record as UNSaC builds it */
+/** window: the span the question's work record is read over (from / to as ISO times) — the breakdown question's 48 h before the stop,
+ *  so the answer sees the lead-up to the failure; a question without one reads its record as UNSaC builds it */
 export interface CompareQuestion { id: string; de: string; en: string; check: string[]; skill?: string; anchor?: { tool: string; args: Record<string, unknown> }; window?: { from: string; to: string } }
 export type ExportsResult = { ok: true; dir: string; files: { name: string; rows: number }[] } | { ok: false; message: string };
 export type ClaudeAssetKind = 'extension' | 'skill';
