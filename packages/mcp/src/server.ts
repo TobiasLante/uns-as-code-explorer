@@ -87,7 +87,7 @@ export function createServer(context: UnsContext | ContextAt, version: string, o
     if (limit !== undefined) o.limit = limit;
     // F14: the window's start goes to the fill — the sources read from then on
     const f2 = await fill(ctx, 'joinedRecords', { element, ...(f !== undefined ? { from: f } : {}) });
-    return out(withFill(ctx.joinedRecords(element, o), f2));
+    return out(withFill(await ctx.joinedRecords(element, { ...o, inSteps: true }), f2));
   }));
   server.registerTool('follow', {
     title: 'Follow a record', description: 'From one record along its links (both directions): each step with relation, basis (edge/relationship/target declared by the model; value = found by value only, NOT a model relation) and direction. Use it before joining records by a key (a lot, a job order, an inspection lot) across systems or exports.',
@@ -160,7 +160,7 @@ export function createServer(context: UnsContext | ContextAt, version: string, o
     const parts: Record<string, Answer<unknown>> = {
       name: ctx.resolveName(element),
       element: ctx.getElement(element),
-      joined: ctx.joinedRecords(element, { ...(f !== undefined ? { from: f } : {}), ...(t !== undefined ? { to: t } : {}) }),
+      joined: await ctx.joinedRecords(element, { ...(f !== undefined ? { from: f } : {}), ...(t !== undefined ? { to: t } : {}), inSteps: true }),
       limits: t !== undefined && ctx.limitsAt !== undefined ? await ctx.limitsAt(element, { ...(article !== undefined ? { article } : {}), at: t }) : ctx.activeLimits(element, { ...(article !== undefined ? { article } : {}), ...(t !== undefined ? { at: t } : {}) }),
     };
     return out(withLoading({

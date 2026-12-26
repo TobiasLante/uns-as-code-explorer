@@ -198,6 +198,8 @@ export interface ClaimCheck {
 }
 
 const ID_TOKEN = /[A-Za-z0-9][A-Za-z0-9_.:%\-]*\d[A-Za-z0-9_.:%\-]*/g;
+/** the last part of a naming pattern: the word for a date, a time or a running number, or its letters (YYYYMMDD, HH, nnn) */
+const NAME_PART = /[-_.](?:date|day|month|year|time|hour|minute|shift|seq|sequence|counter|number|y{4}(?:-?m{2}(?:-?d{2}(?:-?h{2})?)?)?|h{2}|n{2,})$/i;
 /** the shape of an ID: its leading part up to the first digit (CH-sgm-, QMLOT-A-sgm-, RK-, INHOUSE-PLN-MTS-V) */
 const prefixOf = (id: string): string => { const m = /^[^\d]*/.exec(id); return m ? m[0] : ''; };
 
@@ -227,6 +229,8 @@ export async function claimCheck(text: string, rec: Record<string, unknown>, exi
     if ([...ids.keys()].some((id) => id.startsWith(t) && id.length > t.length)) continue;
     // a placeholder for a range ("CH-sgm-06-2026112105-xxx", own 8D run 21.11.) is no claim either
     if (/(?:^|[-_.])x{2,}$/i.test(t)) continue;
+    // nor is a naming pattern ("CH-sgm-05-date-hour-sequence"): its last part is the word for a part of the number, not a number to look up
+    if (NAME_PART.test(t)) continue;
     if (asked++ >= limit) break;
     const x = await exists(t);
     (x === "anchor" ? proven : x ? unrelated : unknown).push(t);
@@ -237,8 +241,14 @@ export async function claimCheck(text: string, rec: Record<string, unknown>, exi
     unrelated.sort();
     unknown.splice(0, unknown.length, ...unknown.filter((id) => !real.has(id)));
   }
-  const missed: ClaimCheck['missed'] = {};
+  // a shortened ID ("…202612251415.10") is named like one in full, so that this count agrees with the evaluation (idStated). It has to fit
+  // exactly one ID of the record: a form that fits several is a range and names none
   const named = new Set(proven);
+  for (const fits of shortForms(text)) {
+    const fitting = [...ids.keys()].filter(fits);
+    if (fitting.length === 1) named.add(fitting[0]!);
+  }
+  const missed: ClaimCheck['missed'] = {};
   for (const [id, type] of ids) {
     if (type === 'anchor') continue;
     const m = missed[type] ?? { missed: 0, of: 0 };
@@ -246,7 +256,7 @@ export async function claimCheck(text: string, rec: Record<string, unknown>, exi
     if (!named.has(id)) m.missed++;
     missed[type] = m;
   }
-  return { proven, unrelated, unknown, missed };
+  return { proven: [...named].sort(), unrelated, unknown, missed };
 }
 
 /** one core fact of the case, derived from the work record by a fixed rule, and whether an answer states it */
@@ -342,12 +352,27 @@ function decisionCounts(text: string, decision: string): DecisionCount[] {
  *  says nothing against them. Without such a count the nearest numbers decide, by the same rule.
  *  text: the answer; decision: the decision word, matched by its first five letters so ACCEPT also finds "accepted"; n: the true count */
 export function decisionStated(text: string, decision: string, n: number): boolean {
-  const all = decisionCounts(text, decision), tied = all.filter((c) => c.tied);
+  const found = decisionCounts(text, decision), ofLots = found.filter((c) => !countsParts(text, c.at));
+  // where the answer counts only parts ("scrap 154, rework 12") that is all there is to go by
+  const all = ofLots.length > 0 ? ofLots : found, tied = all.filter((c) => c.tied);
   const bound = tied.length > 0 ? tied : all;
   return bound.length > 0 && bound.every((c) => c.n === n);
 }
 
+/** whether the sentence around `at` counts parts, not lots: "14,310 good parts, 154 scrap parts and 0 rework" is the sum of the confirmations
+ *  and says nothing about the inspection lots decided REWORK (QA #665) */
+function countsParts(text: string, at: number): boolean {
+  let off = 0;
+  for (const sentence of text.split(SENTENCE_END)) {
+    const start = text.indexOf(sentence, off); off = start + sentence.length;
+    if (at < off) return /\b(?:parts?|pieces?|scrap)\b/i.test(sentence) && !/\b(?:lots?|inspections?|NCRs?)\b/i.test(sentence);
+  }
+  return false;
+}
+
 const ALL_DECISIONS = ['ACCEPT', 'REJECT', 'REWORK'];
+/** "7 rejected, 12 sent to rework, the rest accepted": the decision the remaining lots got, given in words instead of a number (QA #666) */
+const theRest = (decision: string): RegExp => new RegExp(`\\b(?:rest|remainder|remaining|others)\\b(?:\\s+(?:ones|lots?|inspection|all|were|was|are|is|been|have|has|got))*\\s+${decision.toLowerCase().slice(0, 5)}`, 'i');
 // up to this many objects an answer names one by one instead of counting them
 const NAMED_ONE_BY_ONE = 3;
 /** whether an answer gives the decision of each of a few lots by the lot's own id ("QMLOT-… (ACCEPT)", "QMLOT-…, decision ACCEPT"): that
@@ -384,6 +409,12 @@ function brokenDownAs(text: string, decision: string, n: number, caseLots: numbe
   for (const sentence of text.split(SENTENCE_END)) {
     if (!numbersIn(sentence, 0).some((x) => x.n === caseLots)) continue;
     const per = new Map(ALL_DECISIONS.map((d) => [d, decisionCounts(sentence, d).filter((c) => c.tied)] as const));
+    // the rest of the lots given in words: their number is what the other decisions leave of all lots
+    const rest = ALL_DECISIONS.filter((d) => per.get(d)!.length === 0 && theRest(d).test(sentence));
+    if (rest.length === 1) {
+      const told = [...per.values()].flat().reduce((sum, c) => sum + c.n, 0);
+      if (told > 0 && told < caseLots) per.set(rest[0]!, [{ n: caseLots - told, at: 0, tied: true }]);
+    }
     const parts = [...per.values()].filter((c) => c.length > 0);
     if (parts.length < 2 || parts.some((c) => c.length > 1) || parts.reduce((sum, c) => sum + c[0]!.n, 0) !== caseLots) continue;
     given.add(per.get(decision)?.[0]?.n ?? 0);
@@ -415,10 +446,11 @@ function cellsUnder(text: string, noun: RegExp): string[] {
   return out;
 }
 const only = (cell: string, n: number): boolean => { const xs = numbersIn(cell, 0); return xs.length === 1 && xs[0]!.n === n; };
-/** "Only one of them, QMLOT-…, names this lot itself": of the lots told before, n are tied to the case's own lot */
+/** "Only one of them, QMLOT-…, names this lot itself", "only one of the 30 inspection lots, QMLOT-…, names this lot" (QA #675): of the lots
+ *  told, n are tied to the case's own lot */
 function partThatNames(sentence: string, n: number): boolean {
   const words = Object.keys(NUMBER_WORDS).filter((w) => NUMBER_WORDS[w] === n);
-  return new RegExp(`\\b(?:${[String(n), ...words].join('|')}) of (?:them|these|those)\\b`, 'i').test(sentence)
+  return new RegExp(`\\b(?:${[String(n), ...words].join('|')}) of (?:them|these|those|(?:the |all )?[\\d,]+ (?:[a-z-]+ ){0,2}lots)\\b`, 'i').test(sentence)
     && /\b(?:names?|cites?|carr(?:y|ies)|references?|refers? to)\b/i.test(sentence) && !/\b(?:not|never|no|none)\b/i.test(sentence);
 }
 /** whether an answer states n as the number of the case's lots of one kind. ids: the lots themselves — a few that are all named, with no
@@ -570,11 +602,11 @@ function* factCheckSteps(text: string, rec: Record<string, unknown>, machineOf: 
   const caseIds = new Set(entries.map(idOf).filter((x) => x !== ''));
   const recordedBy = (e: Entry) => strings(e).map(raw).filter((v) => v !== idOf(e) && caseIds.has(v));
   if (cut || short.has('OperationsEvent')) { /* not whole: no NCR fact */ } else if (ncrs.length > 0 && ncrs.length <= 3) for (const e of ncrEntries) facts.push({ label: 'nonconformance report (NCR)', expect: idOf(e), hit: ncrStated(text, idOf(e), recordedBy(e)) });
-  // more than three: the count and "NCR" in the same sentence or table cell, and that sentence neither denies it nor only supposes it (own
+  // more than three: the count and "NCR" (or "nonconformance reports", QA #666) in the same sentence or table cell, and that sentence neither denies it nor only supposes it (own
   // 8D runs 23.11.: "… and 6 rejected. … There is no NCR" and "An NCR would be raised from the 10 rejected …" scored the fact)
   else if (ncrs.length > 3) {
     const pieces = text.split(/[.!?](?=\s)|\n|\|/);
-    const hit = pieces.some((p) => /\bNCRs?\b/i.test(p) && states(p, ncrs.length) && !/\b(no|not|none|without|would|could|should|if|kein\w*)\b/i.test(p));
+    const hit = pieces.some((p) => NCR_WORD.test(p) && states(p, ncrs.length) && !/\b(no|not|none|without|would|could|should|if|kein\w*)\b/i.test(p));
     facts.push({ label: 'nonconformance reports (NCR)', expect: ncrs.length.toLocaleString('en'), hit });
   }
   return { facts, hits: facts.filter((f) => f.hit).length };
@@ -674,21 +706,29 @@ function runningOrderByArticle(text: string, order: string, articles: ReadonlyMa
     return /\brunning\b/i.test(about) && !DENIES.test(about);
   });
 }
-/** an ID as an answer writes it: in full, or shortened with … where its start and its end are the ID's (NCR-AUTO-QMLOT-P-…T1947; own
- *  0.7.10 runs 23.11.: both answers shortened the long NCR numbers) — at least six characters of the ID on both sides together */
+/** an ID as an answer writes it: in full, or in a short form (shortForms) */
 export function idStated(text: string, id: string): boolean {
-  if (text.includes(id)) return true;
+  return text.includes(id) || shortForms(text).some((fits) => fits(id));
+}
+/** characters of an ID that must stand in a short form of start and end (or in the stem of an end piece), so that none fits by chance */
+const SHORT_FORM_MIN = 6;
+/** characters an end piece alone must have */
+const END_PIECE_MIN = 3;
+/** The short forms of IDs in a text, each as the test whether it fits an ID. The text is read once, a record holds thousands of IDs. */
+function shortForms(text: string): ((id: string) => boolean)[] {
+  const forms: ((id: string) => boolean)[] = [];
+  // start and end with … between them (NCR-AUTO-QMLOT-P-…T1947): answers shorten the long numbers of nonconformance reports so
   for (const m of text.matchAll(/([A-Za-z0-9][A-Za-z0-9_.:\-]*)(?:…|\.\.\.)([A-Za-z0-9_.:\-]*[A-Za-z0-9])/g)) {
     // the end piece without the punctuation the shortening put in front of it (…-1947 for …T1947)
-    const a = m[1]!, b = m[2]!.replace(/^[^A-Za-z0-9]+/, '');
-    if (a.length + b.length >= 6 && id.startsWith(a) && id.endsWith(b) && a.length + b.length < id.length) return true;
+    const start = m[1]!, end = m[2]!.replace(/^[^A-Za-z0-9]+/, '');
+    const written = start.length + end.length;
+    if (written >= SHORT_FORM_MIN) forms.push((id) => id.startsWith(start) && id.endsWith(end) && written < id.length);
   }
   // a series: the first ID in full, the next ones by their end only ("NCR-…-26T1357, …T1549, …T1740"; rc5 8D run 26.11.2026) — an end piece
   // states the ID when everything before that end, the ID's stem, stands in full in the same answer
   for (const m of text.matchAll(/(?:^|[\s(\[,;:/])(?:…|\.\.\.)([A-Za-z0-9_.:\-]*[A-Za-z0-9])/g)) {
-    const b = m[1]!.replace(/^[^A-Za-z0-9]+/, '');
-    const stem = id.slice(0, id.length - b.length);
-    if (b.length >= 3 && id.endsWith(b) && stem.length >= 6 && text.includes(stem)) return true;
+    const end = m[1]!.replace(/^[^A-Za-z0-9]+/, '');
+    if (end.length >= END_PIECE_MIN) forms.push((id) => id.endsWith(end) && id.length - end.length >= SHORT_FORM_MIN && text.includes(id.slice(0, id.length - end.length)));
   }
   // a list after a head ID: "<full ID>, T1738 and T1821" (the next ones by their end, without …) or "NCR-AUTO-…T1723, …T1738 and …T1821"
   // (already the head shortened, the stem nowhere in full; K1 night 2 QA review of f482887: both answers named three NCRs so, two were
@@ -698,13 +738,16 @@ export function idStated(text: string, id: string): boolean {
     const head = m[1]!;
     const cut = /^(.*?)(?:…|\.\.\.)/.exec(head)?.[1];
     for (const raw of m[2]!.split(SERIES_SEP)) {
-      const b = raw.replace(/^(?:…|\.\.\.)/, '').replace(/^[^A-Za-z0-9]+/, '');
-      if (b.length < 3 || !/\d/.test(b) || !id.endsWith(b) || b.length >= id.length) continue;
-      const stem = id.slice(0, id.length - b.length);
-      if (cut === undefined ? head.startsWith(stem) && stem.length >= 6 : cut.length >= 6 && stem.startsWith(cut)) return true;
+      const end = raw.replace(/^(?:…|\.\.\.)/, '').replace(/^[^A-Za-z0-9]+/, '');
+      if (end.length < END_PIECE_MIN || !/\d/.test(end)) continue;
+      forms.push((id) => {
+        if (!id.endsWith(end) || end.length >= id.length) return false;
+        const stem = id.slice(0, id.length - end.length);
+        return cut === undefined ? head.startsWith(stem) && stem.length >= SHORT_FORM_MIN : cut.length >= SHORT_FORM_MIN && stem.startsWith(cut);
+      });
     }
   }
-  return false;
+  return forms;
 }
 // a list of IDs: a head token (in full or shortened with …), then items after ", " / " and " / " und " / "&" / ";" / "/"
 const SERIES_SEP = /\s*,\s*(?:and\s+|und\s+)?|\s+(?:and|und|&)\s+|\s*;\s*|\s*\/\s*/;

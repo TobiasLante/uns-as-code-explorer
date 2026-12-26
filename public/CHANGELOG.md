@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.12 (2026-12-26)
+- **The evaluation counts more fairly.** "14,310 good parts, 154 scrap parts and 0 rework" speaks of parts and no longer counts against the number
+  of inspection lots sent to rework. "7 rejected, 12 sent to rework, the rest accepted" states the accepted lots, and "nonconformance reports"
+  counts like "NCR". "Only one of the 30 inspection lots names this lot" states one lot.
+- **Close stays in sight.** In a small window a long "What's new" hid its own buttons.
+- **A short line for the machine signals.** Above the answers stood the name of every signal without a message. The line now says how many there
+  are; the notes file of the comparison names them.
+- **The window stays responsive while a large record is joined.**
+
+- **No records missing after a short interruption at the start.** When one request failed while the broker's history was read for the first
+  time, the records behind it were left out without a word. The app now asks again and goes on where it stopped. What still cannot be read is
+  noted.
+- **Compare no longer waits for a busy disk.** The records of a period were read back one by one while the window stood still; they are now read
+  beside the app. A plant with very many topics no longer holds the window either.
+- **Machine signals are no longer missing on one side.** When UNS-as-Code was slow to answer, the comparison went on without the machine signals
+  on the right side and did not say so. The app now waits longer, asks once more, and the preparation says how many rows came and what is
+  missing.
+- **Compare counts IDs more fairly.** An order written in a clear short form ("…202612251415.10") counts as named, as it already did in the
+  evaluation. A description of how numbers are built ("CH-sgm-05-date-hour-sequence") is no longer called a made-up ID.
+- **Libraries updated** (claude-for-manufacturing 1.0.3, Capacitor 9).
+
 ## 0.3.8 (2026-12-25)
 
 - Compare, machine that stopped: the note "the work record holds 15 of the 41 production orders" was wrong. The work record holds the orders

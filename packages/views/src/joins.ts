@@ -1,7 +1,9 @@
 import type { JsonObject, Model, Instance, Profile } from '@uns-explorer/model-git';
 import { alternativesOf, elementIdOf, instanceAt } from '@uns-explorer/model-git';
+import { mergedSteps } from '@uns-explorer/records';
 import type { Session } from '@uns-explorer/session';
 import type { BrokenJoin, IdentityName, JoinField, JoinGroup, JoinName, JoinedRecord, MachineJoins } from './joins-types.ts';
+import { drain } from './stepped.ts';
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
@@ -121,6 +123,15 @@ export function decide(fs: JoinField[], data: JsonObject): { f: JoinField; v: st
 /** feat/mcp: opts — only records whose time on the broker is in [from, to] (ms since epoch), at most limit per group (default 5, as the
  *  UI shows); without opts exactly as before */
 export function machineJoins(session: Session, id: string, opts: { from?: number; to?: number; limit?: number } = {}): MachineJoins | undefined {
+  return drain(machineJoinSteps(session, id, opts));
+}
+// the newest record first; the key decides between records of the same time
+const newestFirst = (a: JoinedRecord, b: JoinedRecord) => b.at - a.at || (a.key < b.key ? -1 : 1);
+// the join yields after this many records: well under a millisecond of work, and less overhead than a pause after each one
+const JOIN_STEP = 500;
+/** the same join as a pass that yields between pieces of work (drain, drainAsync): it goes over every record of the session, which in one go
+ *  held the app's main process for up to a second. A caller that lets the event loop through awaits the index's settle() first */
+export function* machineJoinSteps(session: Session, id: string, opts: { from?: number; to?: number; limit?: number } = {}): Generator<void, MachineJoins | undefined> {
   const m = session.model();
   const site = m?.model.sites.find((x) => x.name === m.site);
   const inst = site?.instances.find((x) => x.id === id);
@@ -130,7 +141,9 @@ export function machineJoins(session: Session, id: string, opts: { from?: number
   const fields = new Map<string, JoinField[]>();
   const all = session.records()?.all() ?? [];
   const groups = new Map<string, { count: number; recs: JoinedRecord[]; reference?: { field: string; target: string } }>();
+  let read = 0;
   for (const r of all) {
+    if (++read % JOIN_STEP === 0) yield;
     if ((opts.from !== undefined && r.receivedAt < opts.from) || (opts.to !== undefined && r.receivedAt > opts.to)) continue;
     // 0.7.2-j J5: a record carrying element_id joins over exactly that value (element id → instance); its data's names do not decide.
     // The site element (or any element other than this machine) joins it nowhere here.
@@ -179,14 +192,16 @@ export function machineJoins(session: Session, id: string, opts: { from?: number
     const prof = m.model.profiles.find((p) => p.profileId === pid);
     // F3 (0.7.2-j): the code-list values over all joined records of the profile
     const values = codeListCounts(prof, g.recs.map((r) => r.data));
+    yield;
+    const recs = yield* mergedSteps(newestFirst, [], new Set(), g.recs);
     out.push({
       profileId: pid,
       profileName: str(prof?.json['displayName']) ?? pid,
       entity: str(prof?.json['kgNodeLabel']) ?? pid,
       count: g.count,
       values,
-      records: g.recs.sort((a, b) => b.at - a.at || (a.key < b.key ? -1 : 1)).slice(0, opts.limit ?? 5),
-      ...(g.reference !== undefined ? { reference: g.reference, ids: [...new Set(g.recs.map((r) => r.id))] } : {}),
+      records: recs.slice(0, opts.limit ?? 5),
+      ...(g.reference !== undefined ? { reference: g.reference, ids: [...new Set(recs.map((r) => r.id))] } : {}),
     });
   }
   out.sort((a, b) => b.count - a.count || (a.profileId < b.profileId ? -1 : a.profileId > b.profileId ? 1 : 0) || (a.reference ? 1 : 0) - (b.reference ? 1 : 0));

@@ -54,5 +54,5 @@ const desktopOnly = (): never => { throw new Error('not on the tablet: the compa
 /** the tablet keeps no comparison files on disk: there is nothing to remove */
 export function rmSync(): void { /* nothing on disk to remove */ }
 /** the comparison's disk calls: desktop only (they throw on the tablet, which never reaches them) */
-export const copyFileSync = desktopOnly, mkdtempSync = desktopOnly, openSync = desktopOnly, writeSync = desktopOnly, readSync = desktopOnly, closeSync = desktopOnly;
-export default { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, promises, rmSync, copyFileSync, mkdtempSync, openSync, writeSync, readSync, closeSync };
+export const copyFileSync = desktopOnly, mkdtempSync = desktopOnly, openSync = desktopOnly, writeSync = desktopOnly, write = desktopOnly, read = desktopOnly, readSync = desktopOnly, close = desktopOnly, closeSync = desktopOnly;
+export default { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, promises, rmSync, copyFileSync, mkdtempSync, openSync, writeSync, write, read, readSync, close, closeSync };

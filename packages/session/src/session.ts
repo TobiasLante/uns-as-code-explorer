@@ -11,7 +11,7 @@ import type { Value } from '@uns-explorer/decoder-api';
 import type { Model } from '@uns-explorer/model-git';
 import { collectPatterns, resolveTopic } from '@uns-explorer/model-match';
 import type { SubjectPattern } from '@uns-explorer/model-match';
-import { createRecordIndex } from '@uns-explorer/records';
+import { createRecordIndex, inSlices, mergedSteps } from '@uns-explorer/records';
 import type { RecordIndex } from '@uns-explorer/records';
 import type { Decoded } from '@uns-explorer/decoder-api';
 import type { Classification } from '@uns-explorer/classify';
@@ -160,9 +160,11 @@ function createSharedPools(): { classification(c: Classification): Classificatio
 
 const byTopic = (a: TopicState, b: TopicState) => (a.topic < b.topic ? -1 : a.topic > b.topic ? 1 : 0);
 
+// up to this many new topics are put into the sorted list one by one; more are merged in one pass over it
+const FEW_TOPICS = 256;
 /** the new topics put in their place of the sorted list (in place for a few, one merge pass for many); gives the sorted list */
 function mergeSorted(sorted: TopicState[], add: TopicState[]): TopicState[] {
-  if (add.length <= 256) {
+  if (add.length <= FEW_TOPICS) {
     for (const t of add) { let lo = 0, hi = sorted.length; while (lo < hi) { const m = (lo + hi) >> 1; if (byTopic(sorted[m]!, t) < 0) lo = m + 1; else hi = m; } sorted.splice(lo, 0, t); }
     return sorted;
   }
@@ -322,6 +324,21 @@ export function createSession(opts: SessionOptions): Session {
   // 0.3.0 (QA compare runs 27.11.2026: the demo hub grows by thousands of topics while Compare runs, ~270 k in all): a new topic no longer
   // throws the sorted list away — it waits here and is put in its place on the next read, instead of all topics sorted anew (~0.5 s)
   let newTopics: TopicState[] = [];
+  // settleTopics(): the list made ahead in steps. `listsMade` tells the pass that a reader made the list itself
+  let settling: Promise<void> | undefined;
+  let listsMade = 0;
+  const settleNow = async (): Promise<void> => {
+    const made = listsMade;
+    const taken = newTopics.length;
+    // the first time all topics are put in order, later only the new ones; given up when a reader could not wait and made the list itself
+    const unordered = sorted === undefined ? [...states.values()] : newTopics.slice();
+    const steps = mergedSteps(byTopic, sorted ?? [], new Set(), unordered);
+    const list = await inSlices(steps, () => listsMade !== made);
+    if (list === undefined || listsMade !== made) return;
+    sorted = list;
+    // the topics that came meanwhile wait for the next read
+    newTopics = newTopics.slice(taken);
+  };
   let current: { model: Model; site: string; patterns: SubjectPattern[] } | undefined;
   let index: RecordIndex | undefined;
   // 0.3.0 (QA journey on rc3: machine_signals went over all ~285 k topics, a copy of the sorted list each call): the topics per instance
@@ -368,7 +385,8 @@ export function createSession(opts: SessionOptions): Session {
     if (!state) {
       state = new TopicEntry(m.topic, node, m.payload);
       states.set(m.topic, state);
-      if (sorted !== undefined) newTopics.push(state);
+      // while the list is put in order (settling) a new topic waits too: the pass works on the topics it started with
+      if (sorted !== undefined || settling !== undefined) newTopics.push(state);
       if (current) { state.resolution = shareResolution(resolveTopic(m.topic, current.model, current.site, current.patterns)); ofInstance(state); }
     }
     state.node = node;
@@ -433,13 +451,20 @@ export function createSession(opts: SessionOptions): Session {
       return [...(byInstance.get(instanceId) ?? [])].sort(byTopic);
     },
     topics(): TopicState[] {
-      if (sorted === undefined) { sorted = [...states.values()].sort(byTopic); newTopics = []; }
+      if (sorted === undefined) { listsMade++; sorted = [...states.values()].sort(byTopic); newTopics = []; }
       else if (newTopics.length > 0) {
+        listsMade++;
         const add = newTopics.sort(byTopic);
         newTopics = [];
         sorted = mergeSorted(sorted, add);
       }
       return sorted.slice();
+    },
+    settleTopics(): Promise<void> {
+      if (settling !== undefined) return settling;
+      if (sorted !== undefined && newTopics.length <= FEW_TOPICS) return Promise.resolve();
+      settling = settleNow().finally(() => { settling = undefined; });
+      return settling;
     },
     quality(topic: string, now: number): QualityReport | undefined {
       const state = states.get(topic);

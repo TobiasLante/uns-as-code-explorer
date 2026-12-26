@@ -1,5 +1,4 @@
-import { copyFileSync, rmSync, writeFileSync } from 'node:fs';
-import { copyFile, mkdtemp, open, writeFile, type FileHandle } from 'node:fs/promises';
+import { copyFile, mkdtemp, open, rm, writeFile, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 // 0.2.19 (18.11.2026, owner: "einmal die skills ohne unsac laufen lassen und einmal mit" · "bereite alles plug&play … vor"): the compare
@@ -15,12 +14,14 @@ import type { CompareQuestion } from './api.ts';
 
 /** an export file: its text, or (a large one, never held in memory) the path of a file it was written to on disk */
 export interface ExportFile { name: string; rows: number; text: string; path?: string }
-/** an export file's content to its place (a file on disk is copied, never read into memory) */
-export function writeExport(f: ExportFile, to: string): void { if (f.path !== undefined) copyFileSync(f.path, to); else writeFileSync(to, f.text); }
-/** the same, written off the main thread: the lanes' exports are tens of MB and a synchronous copy blocked the main process for seconds */
-export async function writeExportAsync(f: ExportFile, to: string): Promise<void> { if (f.path !== undefined) await copyFile(f.path, to); else await writeFile(to, f.text); }
+/** an export file's content to its place (a file on disk is copied, never read into memory), written off the main thread: the exports are
+ *  tens of MB and a synchronous copy blocked the main process for seconds */
+export async function writeExport(f: ExportFile, to: string): Promise<void> { if (f.path !== undefined) await copyFile(f.path, to); else await writeFile(to, f.text); }
 /** large exports are written to disk line by line from this many rows */
 export const EXPORT_ON_DISK_ROWS = 20000;
+
+/** a record's own data fields */
+type RecordData = Record<string, unknown>;
 
 const isObj = (v: unknown): v is JsonObject => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -77,7 +78,7 @@ export async function csvAsync(head: string[], rows: Iterable<unknown[]>): Promi
 }
 /** one record of the session's record index, as `session.records().all()` gives it */
 export type SessionRecord = ReturnType<NonNullable<ReturnType<Session['records']>>['all']>[number];
-type ExtraRecord = { sourceId: string; id: string; data?: unknown; load?: () => string; receivedAt: number };
+type ExtraRecord = { sourceId: string; id: string; data?: unknown; load?: () => string | Promise<string>; receivedAt: number };
 
 /** the session's records with the period records of `extra` merged in: per source and id the newer version wins. The event loop is let through while it runs. */
 async function mergeExtra<R extends { sourceId: string; id: string; receivedAt: number }>(recs: R[], extra: Iterable<ExtraRecord>): Promise<R[]> {
@@ -101,30 +102,36 @@ async function mergeExtra<R extends { sourceId: string; id: string; receivedAt: 
 }
 
 /** the export files that lie on disk, removed with their folder */
-function dropFiles(files: readonly ExportFile[]): void {
-  for (const f of files) if (f.path !== undefined) rmSync(dirname(f.path), { recursive: true, force: true });
+async function dropFiles(files: readonly ExportFile[]): Promise<void> {
+  for (const f of files) if (f.path !== undefined) await rm(dirname(f.path), { recursive: true, force: true });
+}
+
+/** the data of a source's records, a piece of BREATHE_ROWS at a time: what lies on disk is read together, beside the app, and the event loop is
+ *  let through between two pieces */
+async function* inPieces<R>(mine: readonly R[], recordData: (r: R) => RecordData | Promise<RecordData>): AsyncGenerator<RecordData[]> {
+  for (let i = 0; i < mine.length; i += BREATHE_ROWS) { yield await Promise.all(mine.slice(i, i + BREATHE_ROWS).map(async (r) => recordData(r))); await breathe(); }
 }
 
 /** the lines of one source, written to an open file in batches */
-async function writeLines<R>(to: FileHandle, mine: R[], head: string[], rowOf: (d: Record<string, unknown>) => unknown[], recordData: (r: R) => Record<string, unknown>): Promise<void> {
+async function writeLines<R>(to: FileHandle, mine: R[], head: string[], rowOf: (d: Record<string, unknown>) => unknown[], recordData: (r: R) => RecordData | Promise<RecordData>): Promise<void> {
   let buf: string[] = [head.map(csvCell).join(',')];
   // written off the main thread: a busy disk held a synchronous write, and with it the window, for over a second
   const flush = async (): Promise<void> => { const text = buf.join('\r\n') + '\r\n'; buf = []; await to.appendFile(text); };
-  for (const r of mine) { buf.push(rowOf(recordData(r)).map(csvCell).join(',')); if (buf.length >= BREATHE_ROWS) { await flush(); await breathe(); } }
+  for await (const piece of inPieces(mine, recordData)) { for (const d of piece) buf.push(rowOf(d).map(csvCell).join(',')); await flush(); }
   if (buf.length > 0) await flush();
 }
 
 /** one source's raw export file, line by line (one record's object at a time); a large source goes straight to a file on disk in batches of lines */
-async function plainExport<R>(sourceId: string, mine: R[], head: string[], rowOf: (d: Record<string, unknown>) => unknown[], recordData: (r: R) => Record<string, unknown>): Promise<ExportFile> {
+async function plainExport<R>(sourceId: string, mine: R[], head: string[], rowOf: (d: Record<string, unknown>) => unknown[], recordData: (r: R) => RecordData | Promise<RecordData>): Promise<ExportFile> {
   if (mine.length >= EXPORT_ON_DISK_ROWS) {
     const file: ExportFile = { name: fileOf(sourceId), rows: mine.length, text: '', path: join(await mkdtemp(join(tmpdir(), 'ux-export-')), fileOf(sourceId)) };
     let to: FileHandle | undefined, whole = false;
     // a full disk, or a file that cannot be opened: no open file, no half copy, no empty folder — closed first, Windows removes no open file
-    try { to = await open(file.path!, 'w'); await writeLines(to, mine, head, rowOf, recordData); whole = true; } finally { await to?.close(); if (!whole) dropFiles([file]); }
+    try { to = await open(file.path!, 'w'); await writeLines(to, mine, head, rowOf, recordData); whole = true; } finally { await to?.close(); if (!whole) await dropFiles([file]); }
     return file;
   }
   const lines = [head.map(csvCell).join(',')];
-  for (const r of mine) { lines.push(rowOf(recordData(r)).map(csvCell).join(',')); if (lines.length % BREATHE_ROWS === 0) await breathe(); }
+  for await (const piece of inPieces(mine, recordData)) for (const d of piece) lines.push(rowOf(d).map(csvCell).join(','));
   return { name: fileOf(sourceId), rows: mine.length, text: lines.join('\r\n') + '\r\n' };
 }
 
@@ -134,17 +141,17 @@ async function plainExport<R>(sourceId: string, mine: R[], head: string[], rowOf
  *  instead of being held as text. `extra` holds period records read without keeping them in the session; they are merged in, the newer wins.
  *  `snapshot`: the session's records taken once by the caller, so that the other Compare lane reads the same state; without it the
  *  session's records as they are now. */
-export async function systemExports(session: Session, model: Model, siteName: string, link?: Linker, extra?: Iterable<{ sourceId: string; id: string; data?: unknown; load?: () => string; receivedAt: number }>, snapshot?: readonly SessionRecord[]): Promise<ExportFile[]> {
+export async function systemExports(session: Session, model: Model, siteName: string, link?: Linker, extra?: Iterable<{ sourceId: string; id: string; data?: unknown; load?: () => string | Promise<string>; receivedAt: number }>, snapshot?: readonly SessionRecord[]): Promise<ExportFile[]> {
   const out: ExportFile[] = [];
   try { await collectExports(out, session, model, siteName, link, extra, snapshot); } catch (e) {
-    dropFiles(out);   // the caller gets no list: nobody else removes them
+    await dropFiles(out);   // the caller gets no list: nobody else removes them
     throw e;
   }
   return out;
 }
 
 /** the export files of systemExports, added to `out` as they are written */
-async function collectExports(out: ExportFile[], session: Session, model: Model, siteName: string, link?: Linker, extra?: Iterable<{ sourceId: string; id: string; data?: unknown; load?: () => string; receivedAt: number }>, snapshot?: readonly SessionRecord[]): Promise<void> {
+async function collectExports(out: ExportFile[], session: Session, model: Model, siteName: string, link?: Linker, extra?: Iterable<{ sourceId: string; id: string; data?: unknown; load?: () => string | Promise<string>; receivedAt: number }>, snapshot?: readonly SessionRecord[]): Promise<void> {
   const site = model.sites.find((x) => x.name === siteName);
   if (site === undefined) return;
   // 0.2.23-rc1: `extra` = records a comparison read for its period without keeping them in the session — merged in, the newer version wins
@@ -153,11 +160,11 @@ async function collectExports(out: ExportFile[], session: Session, model: Model,
   type Rec = ReturnType<NonNullable<ReturnType<Session['records']>>['all']>[number];
   // the records as the caller took them once for both Compare lanes (else the session as it is now): read twice from the live session,
   // a record that changed in between gave the two lanes two different figures
-  let recs: (Rec | (Omit<Rec, 'data'> & { data?: unknown; load?: () => string }))[] = snapshot !== undefined ? [...snapshot] : session.records()?.all() ?? [];
+  let recs: (Rec | (Omit<Rec, 'data'> & { data?: unknown; load?: () => string | Promise<string> }))[] = snapshot !== undefined ? [...snapshot] : session.records()?.all() ?? [];
   if (extra !== undefined) recs = await mergeExtra(recs, extra);
   // a record's data: kept inline, or read back from the period file on disk only now, while its source's file is written
-  const recordData = (r: (typeof recs)[number]): Record<string, unknown> => {
-    if ('load' in r && r.load !== undefined) return JSON.parse(r.load()) as Record<string, unknown>;
+  const recordData = (r: (typeof recs)[number]): RecordData | Promise<RecordData> => {
+    if ('load' in r && r.load !== undefined) { const text = r.load(); return typeof text === 'string' ? JSON.parse(text) as RecordData : text.then((t) => JSON.parse(t) as RecordData); }
     return r.data as Record<string, unknown>;
   };
   const linked: LinkedSource[] = [];
@@ -170,8 +177,7 @@ async function collectExports(out: ExportFile[], session: Session, model: Model,
     const mine = await drainAsync(sortByIdSteps(bySource.get(src.sourceId) ?? []));
     if (mine.length === 0) continue;
     const keys = new Set<string>();
-    let n = 0;
-    for (const r of mine) { for (const k of Object.keys(recordData(r))) keys.add(k); if (++n % BREATHE_ROWS === 0) await breathe(); }
+    for await (const piece of inPieces(mine, recordData)) for (const d of piece) for (const k of Object.keys(d)) keys.add(k);
     const head = [...keys].sort();
     const rowOf = (d: Record<string, unknown>) => head.map((k) => (Object.hasOwn(d, k) ? d[k] : undefined));
     // 0.2.20 A3 (the bridge): a source with an equipment field per the model gets element_id and element_how next to its raw columns
@@ -180,12 +186,14 @@ async function collectExports(out: ExportFile[], session: Session, model: Model,
       out.push(await plainExport(src.sourceId, mine, head, rowOf, recordData));
       continue;
     }
-    const raw = mine.map((r) => rowOf(recordData(r)));
+    const datas: RecordData[] = [];
+    for await (const piece of inPieces(mine, recordData)) datas.push(...piece);
+    const raw = datas.map(rowOf);
     const hows = new Set<ElementHow>();
     // placed right after the source's first equipment field among the raw columns (none among them: in front); raw columns unchanged
     const at = Math.max(0, ...fields.map((f) => head.indexOf(f.field)).filter((i) => i >= 0).slice(0, 1).map((i) => i + 1));
     const put = <T>(xs: T[], a: T, b: T): T[] => [...xs.slice(0, at), a, b, ...xs.slice(at)];
-    const rows = mine.map((r, i) => { const e = elementOfRecord(model, siteName, fields, { ...r, data: recordData(r) } as Rec, link.resolve); hows.add(e.how); return put<unknown>(raw[i]!, e.elementId, e.how); });
+    const rows = mine.map((r, i) => { const e = elementOfRecord(model, siteName, fields, { ...r, data: datas[i]! } as Rec, link.resolve); hows.add(e.how); return put<unknown>(raw[i]!, e.elementId, e.how); });
     linked.push({ src, fields, hows });
     out.push({ name: fileOf(src.sourceId), rows: mine.length, text: csv(put(head, 'element_id', 'element_how'), rows) });
   }
@@ -193,6 +201,7 @@ async function collectExports(out: ExportFile[], session: Session, model: Model,
   // the machine signals as the machines send them: topic, the signal (the payload's attr, else the topic's last level), the last value.
   // 0.3.0 (QA journey on rc1, ~285 k topics: up to 3 s stalls while Compare prepared): the topics read in steps with the event loop let
   // through; session.topics() is sorted by topic already, so no sort of them here
+  await session.settleTopics?.();
   const ts = session.topics();
   const rows: unknown[][] = [];
   let ti = 0;
@@ -335,6 +344,8 @@ export async function compareQuestions(session: Session | undefined, model: Mode
   // topics lets the event loop through every BREATHE_ROWS rows
   const eachOf = async <T>(xs: Iterable<T>, f: (x: T) => void) => { let n = 0; for (const x of xs) { f(x); if (++n % BREATHE_ROWS === 0) await breathe(); } };
   const keep = async (p: (r: (typeof recs)[number]) => boolean) => { const out: (typeof recs)[number][] = []; await eachOf(recs, (r) => { if (p(r)) out.push(r); }); return out; };
+  // the topics are not in order yet either: sorted in one piece on their first read, ~300 k of them held the window for over a second
+  await session?.settleTopics?.();
   const topics = session?.topics() ?? [];
   // 0.2.20-rc4 (owner 18.11.2026: no examples with a machine that sends nothing): the machines whose subjects arrive in this session —
   // the live observation (a topic resolved to a site instance, in the subject form of now), never a list

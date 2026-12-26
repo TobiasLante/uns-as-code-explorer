@@ -81,3 +81,18 @@ test('S6 buckets passed and kept', async () => {
   assert.equal(asked?.['bucketMin'], 15);
   assert.equal((a.result?.window?.signals[0] as unknown as { buckets?: unknown[] }).buckets?.length, 1);
 });
+
+// #663 (tag run v0.3.9): UNS-as-Code did not answer once in time (its hub's disk stood still); a minute later the same question got its answer
+test('#663 a signals query not answered in time, or met by a busy UNS-as-Code, is asked once more — a refusal or a missing UNS-as-Code is not', async () => {
+  const good = { element: 'e', signals: [SIG('DryerTemp', 'numeric')], complete: true, next: null };
+  const run = async (...replies: Record<string, unknown>[]) => {
+    let n = 0;
+    const a = await createUnsContext(s, REF, { signals: async () => replies[Math.min(n++, replies.length - 1)] } as Opts).machineSignals!('sgm-04', { from: Date.parse(F), to: Date.parse(T) });
+    return { asked: n, rows: a.result?.window?.signals.length ?? 0, why: a.unknown.map((u) => u.reason).join() };
+  };
+  const late = { unavailable: 'no answer within 60 s', timedOut: true };
+  for (const first of [late, { error: 'busy', why: '4 queries are running' }]) assert.deepEqual(await run(first, good), { asked: 2, rows: 1, why: '' });
+  const never = await run(late);
+  assert.equal(never.asked, 2); assert.equal(never.rows, 0); assert.match(never.why, /did not answer the signals query in time/);
+  for (const no of [{ unavailable: 'no responder' }, { error: 'unknown element', why: 'no machine' }]) assert.equal((await run(no)).asked, 1);
+});

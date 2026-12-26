@@ -286,11 +286,12 @@ table.plain { border-collapse: collapse; width: 100%; } .plain th { text-align: 
 .rz-hot { cursor: col-resize; } body.rz-drag { cursor: col-resize; user-select: none; }
 
 /* 0.2.0 N1: what's new */
-.whatsnew { border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px 16px; width: min(520px, 90vw); background: var(--card); color: var(--ink); box-shadow: 0 18px 40px rgba(0,0,0,.18); }
+.whatsnew { border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px 0; width: min(520px, 90vw); background: var(--card); color: var(--ink); box-shadow: 0 18px 40px rgba(0,0,0,.18); }
 .whatsnew::backdrop { background: rgba(20, 30, 45, .35); }
 .whatsnew h2 { margin: 0 0 10px; font-size: 17px; }
 .whatsnew ul { margin: 0 0 16px; padding-left: 18px; display: grid; gap: 6px; line-height: 1.5; }
-.wn-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--line); padding-top: 12px; font-size: 12.5px; }
+/* the buttons stay in sight while a long text scrolls (QA #676: Close was cut in a window of 1008 × 703) */
+.wn-foot { position: sticky; bottom: 0; background: var(--card); display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--line); padding: 12px 0 16px; font-size: 12.5px; }
 .wn-foot button { padding: 6px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--orange); color: var(--card); font-weight: 600; cursor: pointer; }
 
 /* 0.2.0 C1: saved connections */

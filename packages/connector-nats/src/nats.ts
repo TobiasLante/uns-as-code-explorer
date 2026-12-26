@@ -91,10 +91,15 @@ export const READ_LAST_MAX = 25;
 // (state done, what it did not finish noted in partial), and while it runs at most this many live subjects are held (their last message)
 export const SCAN_MS = 5 * 60 * 1000;
 export const HELD_MAX = 50000;
-/** how often the scan asks for the stream list before it goes on without one, and the pause before the second try (doubled each time).
- *  Few tries: the live values are held until the scan is done */
-export const LIST_TRIES = 3;
-export const LIST_RETRY_MS = 1000;
+/** how often the scan asks for each thing it reads (the stream list, a sample, a stream) before it goes on without it. Few tries: the live
+ *  values are held until the scan is done */
+export const SCAN_TRIES = 3;
+/** the pause before the second try of a scan request; doubled before each further one */
+export const SCAN_RETRY_MS = 1000;
+/** messages of a stream's sample asked for at the same time */
+const SAMPLE_PARALLEL = 32;
+/** how far a read of a stream came: the last sequence and the number of messages handed on. Kept across tries */
+interface ReadProgress { lastSeq: number; read: number }
 // a refusal the broker would repeat: a missing permission, or an error reply other than "unavailable for the moment" (503, the status an
 // account without JetStream gets too). Everything else (a cut connection, no answer in time) says nothing about the streams
 const NO_JETSTREAM_FOR_ACCOUNT = 10039;
@@ -164,8 +169,9 @@ export const DELIVER_WINDOW_LIMIT = 5_000_000;
  *  than the longest budget, as for the work record */
 export const WINDOW_SUBJECT = 'unsac.query.window';
 export const WINDOW_TIMEOUT_MS = 125000;
-/** the other UNSaC queries (signals, setpoints): how long an answer may take */
-export const QUERY_TIMEOUT_MS = 30000;
+/** the other UNSaC queries (signals, setpoints): how long an answer may take. UNSaC scans signals for up to 20 s and then sums them up; on a
+ *  busy hub answers took up to 29 s (measured 26.12.2026), so 30 s gave up on answers that were on their way */
+export const QUERY_TIMEOUT_MS = 60000;
 /** UNSaC 0.7.11 U2 (opt-60 24.11.2026): the work record's walk has a budget of 60 s by default, up to 120 s on request — the Explorer waits
  *  longer than the longest budget, so it never gives up before UNSaC answers */
 export const RECORD_TIMEOUT_MS = 125000;
@@ -181,6 +187,8 @@ export const READ_LAST_PARALLEL = 32;
 /** the read-only NATS connector: connects with the listener's login, scans the streams, reads history and live values. The only
  *  messages it sends are requests on UNSaC's fixed query subjects (unsac.query.*) — it never publishes data and never writes a stream */
 export function createNatsConnector(options: { historyLimit?: number; windowLimit?: number; scanMs?: number; listRetryMs?: number; heldMax?: number; readNewestMs?: number; readWindowMs?: number; deliverLimit?: number; fullBackoffMs?: number } = {}): Connector {
+  // the pause after the given try of a scan request, doubled each time
+  const pauseAfter = (tries: number) => new Promise<void>((done) => setTimeout(done, (options.listRetryMs ?? SCAN_RETRY_MS) * 2 ** (tries - 1)));
   let nc: NatsConnection | undefined;
   // the largest message the broker takes (its INFO), 256 KiB before the connection says (the demo broker's limit)
   const maxPayload = (): number => nc?.info?.max_payload ?? 262144;
@@ -364,9 +372,9 @@ export function createNatsConnector(options: { historyLimit?: number; windowLimi
           break;
         } catch (e) {
           streams = [];
-          if (closed || tries >= LIST_TRIES || refusedForGood(e) || late()) break;
+          if (closed || tries >= SCAN_TRIES || refusedForGood(e) || late()) break;
         }
-        await new Promise<void>((r) => setTimeout(r, (options.listRetryMs ?? LIST_RETRY_MS) * 2 ** (tries - 1)));
+        await pauseAfter(tries);
         if (closed) break;
         if (hc !== nc && hc.isClosed()) {
           try { hc = await dial({ ...options_, reconnect: false, name: 'uns-explorer history' }, ws); } catch { hc = nc; }
@@ -563,26 +571,46 @@ export function createNatsConnector(options: { historyLimit?: number; windowLimi
         return closed ? undefined : read;
       };
       let js = jetstream(hc);
-      // the history messages it handed on; SEC-10: at most max, and not past `end` (a reader that waits for more is closed then)
-      const drain = async (name: string, opts: Parameters<typeof js.consumers.get>[1], max = Infinity, end = Infinity, subjects?: Set<string>): Promise<number> => {
+      // the broker closed the history connection: it is dialled again, so that one failed stream does not take the next with it. When that
+      // fails too, the live connection reads the history
+      const redial = async (): Promise<void> => {
+        if (closed || hc === nc || !hc.isClosed()) return;
+        try { hc = await dial({ ...options_, reconnect: false, name: 'uns-explorer history' }, ws); } catch { hc = conn; }
+        js = jetstream(hc);
+      };
+      // a read of the scan that failed (the connection cut, no answer in time, the broker not ready for a moment) says nothing about what the
+      // stream holds: given up at once, the scan was done without the stream and the plant looked empty but for its live values
+      const retryRead = async <T>(ask: () => Promise<T>): Promise<T> => {
+        for (let tries = 1; ; tries++) {
+          try { return await ask(); } catch (e) { if (closed || tries >= SCAN_TRIES || refusedForGood(e) || late()) throw e; }
+          await pauseAfter(tries);
+          await redial();
+        }
+      };
+      // the history messages it handed on; SEC-10: at most max, and not past `end` (a reader that waits for more is closed then).
+      // With `progress`, a reader that stops before its end throws, and a retry with the same `progress` hands on only what is still missing
+      const drain = async (name: string, opts: Parameters<typeof js.consumers.get>[1], max = Infinity, end = Infinity, subjects?: Set<string>, progress?: ReadProgress): Promise<number> => {
         // SEC-1 (audit 0.2.14 #1): the filter goes into the request subject of CONSUMER.CREATE
         const f = typeof opts === 'object' ? opts.filter_subjects : undefined;
         if (f !== undefined && ![f].flat().every(isSafeSubject)) throw new Error('not a safe subject filter');
         const c = await js.consumers.get(name, opts);
         const it = await c.consume();
         const stop = end === Infinity ? undefined : setTimeout(() => { cut = true; void it.close().catch(() => undefined); }, Math.max(0, end - Date.now()));
-        let n = 0, read = 0, due = Infinity;
+        let n = 0, read = progress?.read ?? 0, due = Infinity, ended = false;
         try {
           for await (const m of it as AsyncIterable<JsMsg>) {
             if (++n % BREATHE_EVERY === 0) await breathe();
             // 0.2.5 UX-BF1 (29.10.2026): a value the demo bridge copied from the hub carries the time the hub stored it
             const storedAt = Date.parse(m.headers?.get('Uns-Stored-At') ?? '');
             const receivedAt = Number.isNaN(storedAt) ? msOf(m.info.timestampNanos) : storedAt;
-            if (!skipped(m.subject)) { onMessage({ topic: m.subject, payload: own(m.data), receivedAt, meta: { stream: name, history: 'true' } }); read++; subjects?.add(m.subject); if (scan) scan.read++; }
+            // a retry reads from the start again: what an earlier try handed on is passed over
+            const deliveredBefore = progress !== undefined && m.seq <= progress.lastSeq;
+            if (!deliveredBefore && !skipped(m.subject)) { onMessage({ topic: m.subject, payload: own(m.data), receivedAt, meta: { stream: name, history: 'true' } }); read++; subjects?.add(m.subject); if (scan) scan.read++; }
+            if (progress !== undefined && !deliveredBefore) { progress.lastSeq = m.seq; progress.read = read; }
             // 0.2.6 (29.10.2026): what was due when the reader started — not the last sequence of the stream list: on a busy stream the
             // last value of most subjects lies behind that by now (the demo's telemetry gave 39 of 93 subjects)
             if (due === Infinity) due = m.info.pending + 1;
-            if (n >= due || m.info.pending === 0 || read >= max) break;
+            if (n >= due || m.info.pending === 0 || read >= max) { ended = true; break; }
             if (Date.now() >= end) { cut = true; break; }
           }
         } finally { clearTimeout(stop); }
@@ -590,6 +618,9 @@ export function createNatsConnector(options: { historyLimit?: number; windowLimi
         // 0.2.3 UX-AK2 (28.10.2026): closing the reader left the consumer on the server for minutes (3 per session) — on the demo
         // bridge a few restarts looked like a consumer flood and the guard revoked the key. The history reader removes its own.
         await c.delete().catch(() => false);
+        // a cut connection ends the reader without an error: when neither the deadline nor a close stopped it, the read is not whole and is
+        // tried again
+        if (progress !== undefined && !ended && !cut && !closed) throw new Error(`the read of ${name} ended before its end`);
         return read;
       };
       // 0.7.2-j J5c: the RECORDS under a filter — the subjects, not the messages (BUSINESS keeps up to 100 versions per subject): a
@@ -610,31 +641,50 @@ export function createNatsConnector(options: { historyLimit?: number; windowLimi
         // SEC-10: past the deadline a stream is noted, not read
         if (late()) { partial.push({ stream: st.name, kind: '>', read: 0, subjects: st.subjects }); continue; }
         scan.stream = st.name;
-        let read = 0;
+        let read = 0, notWhole = false;
+        // SEC-10: every drain of the scan stops at the history limit and at the deadline
+        const readOf = async (opts: Parameters<typeof drain>[1], subjects?: Set<string>): Promise<void> => {
+          const progress: ReadProgress = { lastSeq: 0, read: 0 };
+          try { await retryRead(() => drain(st.name, opts, limit, until, subjects, progress)); } finally { read += progress.read; }
+        };
         try {
-          // SEC-10: every drain of the scan stops at the history limit and at the deadline
           if (st.subjects <= limit) {
-            read += await drain(st.name, { deliver_policy: DeliverPolicy.LastPerSubject }, limit, until);
+            await readOf({ deliver_policy: DeliverPolicy.LastPerSubject });
             continue;
           }
           // 0.2.6 UX-BF2 (owner 29.10.2026, "B"): the kinds come from a sample of the stream, not from its subject list — on the demo
           // broker BUSINESS's list came in pages of ~13 MB, the broker cut the reader at its 8 MB pending limit and no history arrived.
           // Up to SAMPLE messages spread over the stream (direct get, the listener's right); a smaller stream is read whole, exactly.
-          const jsm = await jetstreamManager(hc);
           const span = st.lastSeq - st.firstSeq + 1;
           const points = span <= SAMPLE ? span : SAMPLE;
-          const at = (seq: number) => (st.direct
-            ? jsm.direct.getMessage(st.name, { seq, next_by_subj: '>' })
-            : jsm.streams.getMessage(st.name, { seq, next_by_subj: '>' } as unknown as MsgRequest));
           const hits = new Map<number, string>();
-          let next = 0;
-          await Promise.all(Array.from({ length: 32 }, async () => {
-            while (next < points && !late()) {
-              const seq = st.firstSeq + Math.floor(next++ * span / points);
-              const m = await at(seq).catch(() => undefined);
-              if (m !== undefined && m !== null) hits.set(m.seq, m.subject);
-            }
-          }));
+          let openSeqs = Array.from({ length: points }, (_, i) => st.firstSeq + Math.floor(i * span / points));
+          // a sample with a few points missing after the last try still shows the kinds: only an empty one is an error
+          const sampleOrFail = (e: unknown) => { if (hits.size === 0) throw e; };
+          await retryRead(async () => {
+            const jsm = await jetstreamManager(hc);
+            const at = (seq: number) => (st.direct
+              ? jsm.direct.getMessage(st.name, { seq, next_by_subj: '>' })
+              : jsm.streams.getMessage(st.name, { seq, next_by_subj: '>' } as unknown as MsgRequest));
+            const failedSeqs: number[] = [];
+            let next = 0, reason: unknown;
+            await Promise.all(Array.from({ length: SAMPLE_PARALLEL }, async () => {
+              while (next < openSeqs.length && !late()) {
+                const seq = openSeqs[next++]!;
+                try {
+                  const m = await at(seq);
+                  if (m !== null) hits.set(m.seq, m.subject);
+                } catch (e) {
+                  failedSeqs.push(seq);
+                  // one error stands for all: a passing one goes before a refusal, so that the points are asked for again
+                  if (reason === undefined || refusedForGood(reason)) reason = e;
+                }
+              }
+            }));
+            // only the points without an answer are asked again
+            openSeqs = failedSeqs;
+            if (failedSeqs.length > 0) throw reason;
+          }).catch(sampleOrFail);
           const kinds = new Map<string, { seqs: number[]; subjects: Set<string> }>();
           for (const [seq, subject] of [...hits].sort((a, b) => a[0] - b[0])) {
             const k = subject.slice(0, subject.lastIndexOf('.'));
@@ -651,30 +701,28 @@ export function createNatsConnector(options: { historyLimit?: number; windowLimi
             if (!isSafeSubject(filter)) continue;
             // whole stream read: its subjects are known; sampled: the kind's records (subjects) counted by the server — 0.7.2-j J5c: not its
             // messages, a record has up to 100 versions
-            const subjects = exact ? e.subjects.size : await countFrom(st.name, filter);
+            const subjects = exact ? e.subjects.size : await retryRead(() => countFrom(st.name, filter));
             if (subjects <= share) {
-              read += await drain(st.name, { filter_subjects: filter, deliver_policy: DeliverPolicy.LastPerSubject }, limit, until);
+              await readOf({ filter_subjects: filter, deliver_policy: DeliverPolicy.LastPerSubject });
               continue;
             }
             // its newest share: exact on a whole stream, else from where the sample puts that share of the kind's records (share / subjects of
             // its messages — the versions per record cancel out)
             const from = exact ? e.seqs[Math.max(0, e.seqs.length - share)]! : e.seqs[Math.max(0, e.seqs.length - Math.max(1, Math.round(share * e.seqs.length / subjects)))]!;
             const seen = new Set<string>();
-            const got = await drain(st.name, { filter_subjects: filter, deliver_policy: DeliverPolicy.StartSequence, opt_start_seq: from }, limit, until, seen);
-            read += got;
+            await readOf({ filter_subjects: filter, deliver_policy: DeliverPolicy.StartSequence, opt_start_seq: from }, seen);
             // 0.7.2-j J5c: read = the records handed on (distinct subjects), not the versions
             partial.push({ stream: st.name, kind: k, read: seen.size, subjects });
           }
-        } catch { /* stream not readable */ } finally {   // finally: a small stream leaves by continue
+        } catch (e) {
+          // a stream this login may not read is passed over; any other failure after all tries leaves it read in part
+          notWhole = !refusedForGood(e);
+        } finally {   // finally: a small stream leaves by continue
           scan.done++;
-          // SEC-10: the deadline stopped this stream — noted as a whole
-          if (cut) partial.push({ stream: st.name, kind: '>', read, subjects: st.subjects });
+          // SEC-10: the deadline stopped this stream, or it did not answer in any try — noted as a whole
+          if (cut || notWhole) partial.push({ stream: st.name, kind: '>', read, subjects: st.subjects });
         }
-        // one stream that failed must not take the next with it: a history connection the broker closed is dialled again
-        if (hc !== nc && hc.isClosed()) {
-          try { hc = await dial({ ...options_, reconnect: false, name: 'uns-explorer history' }, ws); } catch { hc = nc; }
-          js = jetstream(hc);
-        }
+        await redial();
       }
       scan = { state: 'done', streams: scan.streams, done: scan.done, read: scan.read };
       // UX-G2 (0.2.13): what is read after the scan (readFilter) goes over the live connection; the history connection closes

@@ -190,6 +190,8 @@ export interface UnsContext {
    *  (the answer check, the linked exports). */
   elementOf(name: string): string | undefined;
   getElement(nameOrElementId: string): Answer<Element>;
+  /** inSteps: the same answer with the event loop let through while every record is read — the app's main process asks for it so */
+  joinedRecords(nameOrElementId: string, opts: { from?: number; to?: number; profileId?: string; limit?: number; inSteps: true }): Promise<Answer<JoinedRecords>>;
   joinedRecords(nameOrElementId: string, opts?: { from?: number; to?: number; profileId?: string; limit?: number }): Answer<JoinedRecords>;
   follow(sourceId: string, id: string, depth?: number): Answer<FollowStepOut[]>;
   /** the same follow with the event loop let through while it walks — the app's main process asks this one */

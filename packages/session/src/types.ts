@@ -64,6 +64,10 @@ export interface Session {
   topic(topic: string): TopicState | undefined;
   /** every topic, by name */
   topics(): TopicState[];
+  /** makes the order topics() gives ahead, in steps with the event loop let through: after many topics came (the scan of a broker) the next
+   *  topics() sorts them in one piece, which held the app's window for over a second. A caller that may wait awaits this first; topics()
+   *  gives the same topics with or without it. Optional: a stand-in session of a test may lack it */
+  settleTopics?(): Promise<void>;
   /** the number of topics, without building the list */
   topicCount(): number;
   /** The topics that resolve to one instance (its signals, rules, KPIs), sorted by topic name, from a lookup rather than a scan of

@@ -11,6 +11,6 @@ export { topicDetail } from './detail.ts';
 export type { EntityAttribute, EntityDetail } from './entity-types.ts';
 export { entityDetail } from './entity.ts';
 export type { JoinName, JoinField, JoinedRecord, JoinGroup, MachineJoins, BrokenJoin, IdentityName } from './joins-types.ts';
-export { joinFields, machineJoins, brokenJoins, brokenJoinsAsync, elementIdOf, identityOf, codeListCounts, decide as decideJoinField } from './joins.ts';
+export { joinFields, machineJoins, machineJoinSteps, brokenJoins, brokenJoinsAsync, elementIdOf, identityOf, codeListCounts, decide as decideJoinField } from './joins.ts';
 export type { HistoryEntry, HistoryReader, RecordVersionView, EquipmentField } from './history.ts';
 export { recordVersions, recordSubjects, equipmentFields, EVENT_TYPES } from './history.ts';

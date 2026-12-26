@@ -1,9 +1,7 @@
 import type { Json, JsonObject, Model } from '@uns-explorer/model-git';
+import { inSlices, mergedSteps } from './merged-steps.ts';
 import type { BusinessRecord, RecordIndex, RecordInput } from './types.ts';
 
-// a stepped pass looks at the clock after this many records, and lets the event loop through once this much time has passed
-const STEP_RECORDS = 2000;
-const SLICE_MS = 15;
 // up to this many changes are put into the sorted view one by one; more are merged in one pass over it
 const FEW_CHANGES = 256;
 
@@ -86,65 +84,29 @@ export function createRecordIndex(model: Model, site: string): RecordIndex {
         if (v !== undefined) (r === left ? leave : join)(m, v, r);
       }
     }
-    since?.push([left, came]);
-    if (sorted !== undefined) pend(left, came);
+    changedMeanwhile?.push([left, came]);
+    if (sorted !== undefined) noteChange(left, came);
   };
-  // settle(): the view made ahead in steps. What changes meanwhile is kept in `since`; `viewsMade` tells the pass that a reader made the view itself
-  let since: [BusinessRecord | undefined, BusinessRecord | undefined][] | undefined;
+  // settle(): the view made ahead in steps. What changes meanwhile is kept in `changedMeanwhile`; `viewsMade` tells the pass that a reader made the view itself
+  let changedMeanwhile: [BusinessRecord | undefined, BusinessRecord | undefined][] | undefined;
   let settling: Promise<void> | undefined;
   let viewsMade = 0;
-  const pend = (left: BusinessRecord | undefined, came: BusinessRecord | undefined) => {
+  // a change the view does not show yet: the record that left it, the one that came
+  const noteChange = (left: BusinessRecord | undefined, came: BusinessRecord | undefined) => {
     if (left !== undefined && !joined.delete(left)) gone.add(left);
     if (came !== undefined) joined.add(came);
   };
-  // `add` sorted and merged with `base` (sorted already, without the records in `left`), as a pass that yields between pieces of work: the
-  // records arrive in no order of their ids, so the sort is what takes long — pieces are sorted and merged two by two
-  function* mergedSteps(base: readonly BusinessRecord[], left: ReadonlySet<BusinessRecord>, add: readonly BusinessRecord[]): Generator<void, BusinessRecord[]> {
-    let from: BusinessRecord[] = [];
-    for (let i = 0; i < add.length; i += STEP_RECORDS) { for (const r of add.slice(i, i + STEP_RECORDS).sort(cmp)) from.push(r); yield; }
-    for (let size = STEP_RECORDS; size < from.length; size *= 2) {
-      const to: BusinessRecord[] = [];
-      for (let start = 0; start < from.length; start += 2 * size) {
-        const mid = Math.min(start + size, from.length), end = Math.min(start + 2 * size, from.length);
-        for (let a = start, b = mid; a < mid || b < end;) {
-          to.push(b >= end || (a < mid && cmp(from[a]!, from[b]!) <= 0) ? from[a++]! : from[b++]!);
-          if (to.length % STEP_RECORDS === 0) yield;
-        }
-      }
-      from = to;
-    }
-    if (base.length === 0) return from;
-    const out: BusinessRecord[] = [];
-    let j = 0, n = 0;
-    for (const r of base) {
-      if (++n % STEP_RECORDS === 0) yield;
-      if (left.has(r)) continue;
-      while (j < from.length && cmp(from[j]!, r) < 0) { out.push(from[j++]!); if (j % STEP_RECORDS === 0) yield; }
-      out.push(r);
-    }
-    while (j < from.length) { out.push(from[j++]!); if (j % STEP_RECORDS === 0) yield; }
-    return out;
-  }
   const settleNow = async (): Promise<void> => {
     const made = viewsMade;
-    const steps = mergedSteps(sorted ?? [], new Set(gone), sorted === undefined ? allRecs() : [...joined]);
-    since = [];
+    const steps = mergedSteps(cmp, sorted ?? [], new Set(gone), sorted === undefined ? allRecs() : [...joined]);
+    changedMeanwhile = [];
     try {
-      let at = performance.now();
-      for (let s = steps.next(); ; s = steps.next()) {
-        if (s.done === true) {
-          sorted = s.value;
-          gone.clear(); joined.clear();
-          for (const [left, came] of since) pend(left, came);
-          return;
-        }
-        if (performance.now() - at < SLICE_MS) continue;
-        await new Promise<void>((ok) => setImmediate(ok));
-        // a reader could not wait and made the view itself: it is up to date, and the list this pass reads may have changed
-        if (viewsMade !== made) return;
-        at = performance.now();
-      }
-    } finally { since = undefined; }
+      const view = await inSlices(steps, () => viewsMade !== made);
+      if (view === undefined) return;
+      sorted = view;
+      gone.clear(); joined.clear();
+      for (const [left, came] of changedMeanwhile) noteChange(left, came);
+    } finally { changedMeanwhile = undefined; }
   };
   const settle = (): Promise<void> => {
     if (settling !== undefined) return settling;

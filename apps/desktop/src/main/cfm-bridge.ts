@@ -177,6 +177,7 @@ export async function cfmBridgeFiles(session: Session, model: Model, siteName: s
     const rows: unknown[][] = [];
     const valueOf = (v: unknown) => { const x = typeof v === 'object' && v !== null && !Array.isArray(v) && 'value' in v ? (v as { value: unknown }).value : v; return typeof x === 'string' ? x : undefined; };
     let k1 = 0;
+    await session.settleTopics?.();
     for (const t of session.topics()) {
       if (++k1 % STEP === 0) await breathe();
       const r = t.resolution;

@@ -5,12 +5,12 @@
 // login: Claude Code uses its own (signed in once). Node only — main.ts gives spawn; the tablet never bundles this.
 import { createReadStream, existsSync, readdirSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, posix, win32 } from 'node:path';
 import { COMPARE_COLUMNS, COMPARE_COLUMNS_PY } from './lane-scripts.ts';
 import type { ChildProcess, spawn as spawnFn } from 'node:child_process';
 import type { ExportFile } from './compare.ts';
-import { writeExportAsync } from './compare.ts';
+import { writeExport } from './compare.ts';
 import type { ClaimCheck, FactCheck, RecipeLine } from './export-lane.ts';
 
 export type LaneId = 'plain' | 'plant';
@@ -139,7 +139,7 @@ export async function prepareLanes(root: string, files: ExportFile[], skillDir: 
   for (const [lane, d] of Object.entries(out) as [LaneId, string][]) {
     // every file is written off the main thread: beside the exports (hundreds of MB) the disk is busy, and a synchronous write waits for it
     await mkdir(d, { recursive: true });
-    for (const f of lane === 'plain' && plainFiles !== undefined ? plainFiles : files) if (!f.name.startsWith('_')) await writeExportAsync(f, join(d, f.name));
+    for (const f of lane === 'plain' && plainFiles !== undefined ? plainFiles : files) if (!f.name.startsWith('_')) await writeExport(f, join(d, f.name));
     const servers = lane === 'plant' ? { [MCP_NAME]: { type: 'http', url: mcpUrl } } : {};
     await mkdir(laneOwn(d), { recursive: true });
     await writeFile(join(laneOwn(d), 'mcp.json'), JSON.stringify({ mcpServers: servers }, null, 2));
@@ -149,7 +149,7 @@ export async function prepareLanes(root: string, files: ExportFile[], skillDir: 
   }
   // 0.2.21 the bridge to Claude for Manufacturing's compute engine (cfm-bridge.ts): its files into the plant lane only, its notes beside
   if (bridge !== undefined) {
-    for (const f of bridge.files) { await mkdir(dirname(join(out.plant, f.name)), { recursive: true }); await writeExportAsync(f, join(out.plant, f.name)); }
+    for (const f of bridge.files) { await mkdir(dirname(join(out.plant, f.name)), { recursive: true }); await writeExport(f, join(out.plant, f.name)); }
     await writeFile(join(laneOwn(out.plant), 'bridge-notes.txt'), bridge.notes.join('\n') + (bridge.notes.length > 0 ? '\n' : ''));
   }
   const skill = join(out.plant, '.claude', 'skills', 'unsac-context');
@@ -173,7 +173,7 @@ export async function idsInFiles(dir: string, names: readonly string[], ids: rea
     const left = ids.filter((id) => !found.has(id));
     if (left.length === 0) break;
     const file = join(dir, name);
-    if (!existsSync(file)) continue;
+    if (!(await access(file).then(() => true, () => false))) continue;
     for await (const line of createInterface({ input: createReadStream(file, 'utf8'), crlfDelay: Infinity })) for (const id of left) if (!found.has(id) && whole(line, id)) found.add(id);
   }
   return found;

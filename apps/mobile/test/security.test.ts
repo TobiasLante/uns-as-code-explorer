@@ -105,10 +105,10 @@ test('19 the FileProvider shares no broad path (no external-path / root-path, no
   for (const m of xml.matchAll(/\bpath="([^"]*)"/g)) assert.ok(!['', '.', '/', './'].includes(m[1]!), `path="${m[1]}" shares a whole folder`);
 });
 
-// the official checksums from services.gradle.org (…/gradle-8.11.1-all.zip.sha256, …/gradle-8.11.1-wrapper.jar.sha256), read
+// the official checksums from services.gradle.org (…/gradle-9.8.2-all.zip.sha256, …/gradle-9.8.2-wrapper.jar.sha256), read
 // 12.11.2026 — a Gradle update must bring the new ones
-const GRADLE_SHA256: Record<string, string> = { 'gradle-8.11.1-all.zip': '89d4e70e4e84e2d2dfbb63e4daa53e21b25017cc70c37e4eea31ee51fb15098a' };
-const WRAPPER_JAR_SHA256: Record<string, string> = { '8.11.1': '2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046' };
+const GRADLE_SHA256: Record<string, string> = { 'gradle-9.8.2-all.zip': 'a1bb7e9651ef09e4cd9a62d471564e0ee23b5757e5f21fd7358d7cfc21018fdf' };
+const WRAPPER_JAR_SHA256: Record<string, string> = { '9.8.2': '3b8a25775a69158b5ad2b1d17a80a88dc7b40a352a73eb27d06c612a7ce68e98' };
 test('19 the Gradle wrapper checks the distribution it downloads (distributionSha256Sum = the official checksum)', () => {
   const props = Object.fromEntries(read(join(android, 'gradle', 'wrapper', 'gradle-wrapper.properties')).split('\n')
     .filter((l) => l.includes('=') && !l.startsWith('#')).map((l) => [l.slice(0, l.indexOf('=')).trim(), l.slice(l.indexOf('=') + 1).trim().replace(/\\:/g, ':')]));
@@ -313,10 +313,12 @@ for (const { f, text, wf } of workflows) {
     }
   });
 
-  test(`7 ${f}: Node 22 for the build`, () => {
+  // PIN MOVED 24.12.2026: the tablet build needs Node 24 (Capacitor 9's cli: engines >=24); the Windows build stays on 22
+  const node = f === 'android.yml' ? '24' : '22';
+  test(`7 ${f}: Node ${node} for the build`, () => {
     const nodes = Object.values(wf.jobs).flatMap((j) => j.steps).filter((s) => /^actions\/setup-node@/.test(s.uses ?? ''));
     assert.ok(nodes.length > 0);
-    for (const s of nodes) assert.equal(String(s.with?.['node-version']), '22');
+    for (const s of nodes) assert.equal(String(s.with?.['node-version']), node);
   });
 
   test(`7 ${f}: the build runs with contents: read, no token in git config, no token or secret in reach`, () => {

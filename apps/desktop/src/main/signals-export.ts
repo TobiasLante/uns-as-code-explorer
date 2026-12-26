@@ -8,6 +8,18 @@ type Sig = { attribute: string; kind: 'numeric' | 'state'; unit?: string | null;
 type MsAnswer = { result?: { elementId: string; window?: { from: string; to: string; complete: boolean; scanned?: number; signals: Sig[] } }; unknown: { reason: string }[] };
 type Oc = { responses?: { byMachine?: Record<string, number>; ids?: string[] }[] };
 
+/** what the preparation says of the machine signals: how many rows came, and what of them is missing and why (in short, the notes file has it all) */
+export const signalsStepDetail = (rows: number, missing: readonly string[]): string => `${rows.toLocaleString('en')} rows${missing.length > 0 ? ` — ${missing.map(shortReason).join('; ')}` : ''}`;
+// "sgm-001: not complete: Act_A: no message in the window; Act_B: no message …; Act_C: stretches cut at 3016 to fit 261120 bytes" named every
+// signal in the line above the answers (7 lines of it, QA #667): the line counts them, machine-signals-window-notes.txt names them
+function shortReason(note: string): string {
+  const m = /^([^:]+): not complete: (.+)$/s.exec(note);
+  if (m === null) return `not complete: ${note}`;
+  const of = m[2]!.split('; '), silent = of.filter((x) => /: no message in the window$/.test(x)).length, rest = of.length - silent;
+  const n = (k: number) => `${k} signal${k === 1 ? '' : 's'}`;
+  return `${m[1]!}: ${[silent > 0 ? `${n(silent)} without a message in this time` : '', rest > 0 ? `${n(rest)} not complete` : ''].filter((x) => x !== '').join(', ')}`;
+}
+
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 const MAX_WINDOW_MS = 48 * 3600e3;
 

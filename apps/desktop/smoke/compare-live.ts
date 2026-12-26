@@ -10,6 +10,7 @@
 //   PROBE_CODE=<file with the activation code> PROBE_OUT=<dir> node --import tsx smoke/docs-shots.ts      (needs `node build.mjs` first)
 // The code and the key never reach a picture or the output.
 import { chmodSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import type { Page } from 'playwright-core';
 import { execFile, spawn } from 'node:child_process';
@@ -22,6 +23,7 @@ import { WebSocket as WsShim } from 'ws';
 import { createHandlers } from '../src/main/handlers.ts';
 import { callTool, listTools, startMcpHost } from '../src/main/mcp-host.ts';
 import { detectPython, findClaude } from '../src/main/compare-run.ts';
+import { watchStalls } from './stall-watch.ts';
 
 (globalThis as { WebSocket?: unknown }).WebSocket ??= WsShim;
 const out = process.env['PROBE_OUT'] ?? tmpdir();
@@ -80,13 +82,16 @@ const spent = (a: Mark, b: Mark): string => {
 const STALL_LINE_MS = 500;
 // gcing: the forced GC runs now; tick: the last 10 ms check; window0: the start of the current 10 s LAG window
 let gcing = false, tick = mark(), window0 = tick;
+let lastGc = 0;
 // a 10 ms timer that arrives late shows how long the event loop was blocked: the gap between two checks minus the 10 ms it waits
 // by itself is the stall (ns / 1e6 = ms)
 setInterval(() => { const now = mark(); const gap = Number((now.at - tick.at) / 1_000_000n) - 10; if (gap > STALL_LINE_MS && !gcing) console.log('STALL', gap, 'ms', spent(tick, now)); tick = now; }, 10).unref();
 setInterval(() => { const now = mark(); console.log('LAG max', Math.round(Math.max(carried, lag.max) / 1e6), 'ms', spent(window0, now)); window0 = now; carried = 0; lag.reset(); }, 10000).unref();
 // Runs a full GC without letting its pause count as a stall: save the lag so far, pause the monitors, collect, then resume
 // (the STALL check restarts from a fresh tick once the GC's own pause is over)
-const probeGc = () => { carried = Math.max(carried, lag.max); lag.disable(); gcing = true; global.gc?.(); lag.reset(); lag.enable(); setImmediate(() => { gcing = false; tick = mark(); }); };
+const GC_LINE_MS = 1000;   // the watch reports a stall a moment after it ended
+watchStalls((line) => { if (performance.now() - lastGc > GC_LINE_MS) console.log(line); });
+const probeGc = () => { carried = Math.max(carried, lag.max); lag.disable(); gcing = true; global.gc?.(); lastGc = performance.now(); lag.reset(); lag.enable(); setImmediate(() => { gcing = false; tick = mark(); lastGc = performance.now(); }); };
 // the demo notice can open late: close, wait, close again
 const closeDialogs = async () => { for (let i = 0; i < 4; i++) { await closeDialogs0(); await page.waitForTimeout(700); } };
 const url = pathToFileURL(join(import.meta.dirname, '..', 'dist', 'index.html')).href;
@@ -159,7 +164,8 @@ for (const [i, pick] of picks.entries()) {
   }
   await page.waitForTimeout(4000);
   const st = await h['compareState']!() as Record<string, unknown>;
-  writeFileSync(join(out, `state${sfx}.json`), JSON.stringify(st, null, 1));
+  // written beside the app: a busy disk held a synchronous write for over a second, and the probe counted it as a stall of the app
+  await writeFile(join(out, `state${sfx}.json`), JSON.stringify(st, null, 1));
   await page.evaluate(() => document.getElementById('compare-stage')?.scrollIntoView());
   await shot(`c-2-done${sfx}.png`, true);
   // the evaluation below the answers, as the person scrolls to it

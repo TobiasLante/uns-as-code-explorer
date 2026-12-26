@@ -23,13 +23,13 @@ import type { Model, ModelRepo, ReleaseTag } from '@uns-explorer/model-git';
 import { modelGapsAsync, recordGapsAsync } from '@uns-explorer/gaps';
 import type { Gap, ObservedTopic } from '@uns-explorer/gaps';
 import type { ClaudeAssetKind, ClaudeAssetResult, CompareQuestion, ConnectRequest, ConnectResult, ExplorerApi, ExportsResult, McpStatus, McpTool } from './api.ts';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { compareQuestions, recordRequest, systemExports, writeExport } from './compare.ts';
-import { createPeriodStore, type PeriodStore } from './period-store.ts';
+import { createPeriodStore, type PeriodRecord, type PeriodStore } from './period-store.ts';
 import { cfmBridgeFiles } from './cfm-bridge.ts';
-import { signalsExport } from './signals-export.ts';
+import { signalsExport, signalsStepDetail } from './signals-export.ts';
 import { periodOf, recordFiles, signalRows, SIGNAL_HEAD } from './record-files.ts';
 import { caseWindowAsync, isErp, claimCheck, factCheckAsync, withKeyShortfall, withRecordCounts, historianSpan, userExportsAsync, userKeysAsync, useCaseSystems, recordTimeFields, recordViaSources, exportNotes, asOfPeriod, exportPool } from './export-lane.ts';
 import type { CompareInputs } from './compare-run.ts';
@@ -244,6 +244,8 @@ export function recordCountDetail(rec: Record<string, unknown>): string {
  *  is "not seen" — that it sends nothing is said only of a broker read whole, or of a source asked for by name */
 export const brokerReadInPart = (info: { scan?: { state: string } | undefined; partial?: readonly unknown[] | undefined } | undefined): boolean => info?.scan?.state === 'scanning' || (info?.partial?.length ?? 0) > 0;
 
+/** The desktop app's functions behind the window and the MCP server: one connection, one session and one loaded model, and what both ask of
+ *  them. `env` gives what differs between the app and a test (folders, dialogs, the Claude command) */
 export function createHandlers(env: HandlerEnv = {}): Handlers {
   let fillHook: ((tool: string) => void) | undefined;
   let session: Session | undefined;
@@ -396,6 +398,7 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
     // the programs that ran: the values of every topic whose attribute is program_ref (a property or an attribute moved away)
     const programs: string[] = [];
     let tn = 0;
+    await session.settleTopics?.();
     for (const t of session.topics()) {
       if (++tn % 5000 === 0) await new Promise<void>((r) => setImmediate(r));
       const r = t.resolution;
@@ -1253,7 +1256,7 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
   async function addSignalsView(ctx: UnsContext, requests: { element: string; request: Record<string, unknown> }[], files: ExportFile[]): Promise<void> {
     if (requests.length === 0 || ctx.machineSignals === undefined) return;
     const sigNotes: string[] = [];
-    step(`Machine signals from UNS-as-Code (${requests.length} machine${requests.length === 1 ? '' : 's'})`);
+    const sigStep = step(`Machine signals from UNS-as-Code (${requests.length} machine${requests.length === 1 ? '' : 's'})`);
     const rows: unknown[][] = [];
     for (const m of requests) {
       const rq = m.request;
@@ -1265,6 +1268,8 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
     const f = { name: 'machine-signals-window.csv', rows: rows.length, text: csv(SIGNAL_HEAD, rows) };
     const i = files.findIndex((x) => x.name === f.name); if (i >= 0) files[i] = f; else files.push(f);
     files.push({ name: 'machine-signals-window-notes.txt', rows: sigNotes.length, text: sigNotes.join('\n') + '\n' });
+    // a machine without signals is said in the preparation, not only in the notes file
+    sigStep.detail = signalsStepDetail(rows.length, sigNotes.map((n) => n.replace(/^machine-signals-window\.csv: /, '')));
   }
   // the historian export of the left lane: the machines the exported records name, under that raw name, over the span chosen by historianSpan (up to now for a machine anchor, otherwise at most 48 h)
   async function historianExport(ctx: UnsContext, window: { from: number; to: number }, machines: string[], anchorType: string): Promise<ExportFile[]> {
@@ -1438,12 +1443,20 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
         // — counted per record passed, not per record kept: a period of 232 k records of systems this case does not export went through
         // in one go and held the app 1.4 s (QA journey 0.3.1, morning report)
         const periodPool: { sourceId: string; id: string; data: Record<string, unknown> }[] = [];
-        let passed = 0;
+        const RECORDS_PER_READ = 2000;
+        let piece: PeriodRecord[] = [], passed = 0;
+        // the records of a piece are asked for together: what lies on disk is read beside the app
+        const readPiece = async () => {
+          const texts = await Promise.all(piece.map((r) => r.load()));
+          piece.forEach((r, i) => periodPool.push({ sourceId: r.sourceId, id: r.id, data: JSON.parse(texts[i]!) as Record<string, unknown> }));
+          piece = [];
+          await breathe();
+        };
         for (const r of asOfPeriod(period.values(), snapshotAt)) {
-          if (++passed % 2000 === 0) await breathe();
-          if (!systems.includes(r.sourceId)) continue;
-          periodPool.push({ sourceId: r.sourceId, id: r.id, data: JSON.parse(r.load()) as Record<string, unknown> });
+          if (systems.includes(r.sourceId)) piece.push(r);
+          if (++passed % RECORDS_PER_READ === 0) await readPiece();
         }
+        await readPiece();
         const pool = exportPool(recordEntries, periodPool, snapshot);
         const span = qObj?.window;
         const asked = span !== undefined && plantSite !== undefined ? { from: Date.parse(span.from), to: Date.parse(span.to), timeField: recordTimeFields(plantSite, plantModel.profiles, wrSpec.spec), via: recordViaSources(plantSite, plantModel.profiles, wrSpec.spec) } : undefined;
@@ -1608,8 +1621,8 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
     const files = await systemExports(s, model.model, model.site, link);
     if (files.filter((f) => !f.name.startsWith('_')).every((f) => f.rows === 0)) return { ok: false, message: 'nothing loaded: the broker gave no records or machine signals yet — connect and wait for the scan' };
     try {
-      mkdirSync(dir, { recursive: true });
-      for (const f of files) writeExport(f, join(dir, f.name));
+      await mkdir(dir, { recursive: true });
+      for (const f of files) await writeExport(f, join(dir, f.name));
     } catch (e) {
       return { ok: false, message: `not saved: ${(e as Error).message}` };
     } finally { dropExports(files); }

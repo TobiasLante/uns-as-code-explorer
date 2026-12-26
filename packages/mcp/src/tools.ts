@@ -6,7 +6,7 @@ import { linksOf } from '@uns-explorer/relations';
 import type { Instance, JsonObject, Model, ModelFile, Site } from '@uns-explorer/model-git';
 import { alternativesOf, elementIdOf, instanceAt } from '@uns-explorer/model-git';
 import type { Session } from '@uns-explorer/session';
-import { codeListCounts, drain, drainAsync, equipmentFields, followSteps, identityOf, joinFields, machineJoins, recordVersions } from '@uns-explorer/views';
+import { codeListCounts, drain, drainAsync, equipmentFields, followSteps, identityOf, joinFields, machineJoinSteps, recordVersions } from '@uns-explorer/views';
 import type { FollowStep, IdentityName } from '@uns-explorer/views';
 type BusinessRecord = NonNullable<ReturnType<NonNullable<ReturnType<Session['records']>>['get']>>;
 import type { ActiveLimits, GapsPort, MachineSignals, ModelGaps, PlanCheck, Answer, Band, Claim, EdgeCheck, Element, ElementSource, FillPort, WindowPort, WindowResult, SignalsPort, WindowSignal, RecordPort, FollowStepOut, HistoryPort, JoinedRecords, ModelRef, ModelSources, OrderContext, OrderStep, RecordHistory, RecordRef, RecordVersion, ResolvedName, Unknown, UnsContext } from './types.ts';
@@ -261,7 +261,15 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
       [{ statement: `${r.inst.id} is ${cls ?? 'an instance without class'} at ${str(r.inst['equipmentLevel']) ?? 'no equipmentLevel'}`, file: r.inst.file, relation: 'instance', basis: 'model' }, ...claims], []);
   };
 
-  const joinedRecords = (x: string, opts: { from?: number; to?: number; profileId?: string; limit?: number } = {}): Answer<JoinedRecords> => {
+  type JoinedOpts = { from?: number; to?: number; profileId?: string; limit?: number };
+  function joinedRecords(x: string, opts: JoinedOpts & { inSteps: true }): Promise<Answer<JoinedRecords>>;
+  function joinedRecords(x: string, opts?: JoinedOpts): Answer<JoinedRecords>;
+  function joinedRecords(x: string, opts: JoinedOpts & { inSteps?: true } = {}): Answer<JoinedRecords> | Promise<Answer<JoinedRecords>> {
+    if (opts.inSteps !== true) return loadingNote(drain(joinedRecordSteps(x, opts)));
+    // the tool's fill has just read whole sources: their records are put in the index's order in steps too, before the join reads them
+    return (async () => { await session.records()?.settle?.(); return loadingNote(await drainAsync(joinedRecordSteps(x, opts))); })();
+  }
+  function* joinedRecordSteps(x: string, opts: JoinedOpts = {}): Generator<void, Answer<JoinedRecords>> {
     const c = cur();
     if (!c) return noModel();
     const r = resolve(x);
@@ -269,7 +277,7 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
     const win: { from?: number; to?: number; limit?: number } = { limit: opts.limit ?? 20 };
     if (opts.from !== undefined) win.from = opts.from;
     if (opts.to !== undefined) win.to = opts.to;
-    const j = machineJoins(session, r.inst.id, win);
+    const j = yield* machineJoinSteps(session, r.inst.id, win);
     if (!j || j.elementId === undefined) return answer<JoinedRecords>(undefined, [], [{ question: `the element_id of ${r.inst.id}`, reason: 'its partOf chain breaks (a missing code or parent)' }]);
     const k = contract(c.model);
     const instChain = k.chain(k.labelOf(str(r.inst['class'])));
@@ -308,7 +316,7 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
       claims.set('ref' + g.profileId, { statement: `${g.count} ${lbl} records name ${r.inst.id} in ${g.field} — matched by value (${g.field} → ${g.target}, a declared reference), no graph path`, file: prof?.path ?? '', relation: '', basis: 'reference' });
     }
     return answer({ elementId: j.elementId, groups, ...(byReference.length > 0 ? { byReference } : {}) }, [...claims.values()], unknown);
-  };
+  }
 
   // the index's lists by key, made in steps: a lookup by key that comes first makes them for every record in one piece, which held the app's
   // window for up to a second. Every tool that can wait awaits this before it looks a key up
@@ -892,7 +900,11 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
     if (opts.signals === undefined) return no('the signals over a window are not available on this broker (no connection) — they need UNSaC with unsac.query.signals; no signal is invented');
     type R = { element?: string; resolvedFrom?: string; zone?: string; signals?: WindowSignal[]; complete?: boolean; scanned?: number; next?: string | null; notes?: string[]; unavailable?: string; error?: string; why?: string };
     const ask = async (r: Record<string, unknown>): Promise<R> => { const y = await opts.signals!(r).catch((e: unknown) => ({ unavailable: (e as Error).message })); return (isObj(y) ? y : {}) as R; };
-    const first = await ask({ element: x, from: new Date(o.from).toISOString(), to: new Date(o.to).toISOString(), ...(o.bucketMin !== undefined ? { bucketMin: o.bucketMin } : {}) });
+    const request = { element: x, from: new Date(o.from).toISOString(), to: new Date(o.to).toISOString(), ...(o.bucketMin !== undefined ? { bucketMin: o.bucketMin } : {}) };
+    let first = await ask(request);
+    // the hub's moment, not the request (a disk that stood still): asked once more. Without it one side of a comparison had no machine
+    // signals while the same question got its answer a minute later for the other side
+    if ((first as { timedOut?: unknown }).timedOut === true || transientRecordError(first as Record<string, unknown>)) first = await ask(request);
     if (typeof first.unavailable === 'string') return no(`${unansweredWhy(first, 'the signals query', 'UNSaC with unsac.query.signals')}; no signal is invented`);
     if (!Array.isArray(first.signals)) return no(`UNSaC refused the signals query: ${first.why ?? first.error ?? 'no answer'}`);
     const signals = [...first.signals];
@@ -1216,8 +1228,7 @@ export function createUnsContext(session: Session, ref: ModelRef, opts: { histor
   };
 
   return {
-    resolveName, elementOf, getElement, activeLimits, limitsAt, checkEdge, fill, warm, modelSources, planCheck, machineSignals, modelGaps, windowQuery, countCheck, workRecord,
-    joinedRecords: (...a: Parameters<typeof joinedRecords>) => loadingNote(joinedRecords(...a)),
+    resolveName, elementOf, getElement, activeLimits, limitsAt, checkEdge, fill, warm, modelSources, planCheck, machineSignals, modelGaps, windowQuery, countCheck, workRecord, joinedRecords,
     follow: (...a: Parameters<typeof follow>) => loadingNote(follow(...a)),
     followAsync: async (sourceId: string, id: string, depth = 1) => { await keysReady(); return loadingNote(await drainAsync(followWithSteps(sourceId, id, depth))); },
     recordHistory: async (...a: Parameters<typeof recordHistory>) => loadingNote(await recordHistory(...a)),

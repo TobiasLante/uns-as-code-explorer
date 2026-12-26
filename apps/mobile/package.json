@@ -1,6 +1,6 @@
 {
   "name": "@uns-explorer/mobile",
-  "version": "0.3.8",
+  "version": "0.3.12",
   "private": true,
   "description": "UNS-as-Code Explorer for Android tablets (Capacitor): the desktop page 1:1, the handlers run in the WebView.",
   "license": "Apache-2.0",
@@ -12,14 +12,14 @@
     "test": "node --import tsx --test --test-timeout=300000 test/*.test.ts"
   },
   "dependencies": {
-    "@capacitor/android": "7.6.10",
-    "@capacitor/core": "7.6.10",
+    "@capacitor/android": "9.2.1",
+    "@capacitor/core": "9.2.1",
     "@isomorphic-git/lightning-fs": "4.6.2",
-    "@uns-explorer/desktop": "0.3.8",
+    "@uns-explorer/desktop": "0.3.12",
     "buffer": "6.0.3",
     "path-browserify": "1.0.1"
   },
   "devDependencies": {
-    "@capacitor/cli": "7.6.10"
+    "@capacitor/cli": "9.2.1"
   }
 }
