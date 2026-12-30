@@ -11,7 +11,7 @@ applies. It only reads; it never changes anything in the plant.
 **Compare** — the same question to Claude twice: once with the data as Anthropic's Claude for Manufacturing reads it today, once
 with the UNS-as-Code context layer. You see side by side what the context changes, and a fixed rule checks both answers.
 
-### Try it now — no login, no account, until 31 December 2026
+### Try it now — no login, no account, until 1 February 2027
 
 Download the zip, unpack, start. One click on **Activate**, and you look into a running factory: injection moulding and CNC
 machines, ERP orders, quality inspections, live machine data — each value explained by the plant's model. With your own Claude account, ask Claude about it and compare
@@ -109,7 +109,7 @@ injection moulding and CNC machines, an ERP, a quality system and live machine d
 - The e-mail field is **optional**: only if you want notices about the demo and new versions. No sales contact; every e-mail has a
   link to unsubscribe, which deletes the address at once.
 - After 2 hours the session ends and the Explorer says so. **Reconnect** starts the next one with one click.
-- The demo plant is open until **31 December 2026**. The Explorer itself stays free, and your own broker works without any of this.
+- The demo plant is open until **1 February 2027**. The Explorer itself stays free, and your own broker works without any of this.
 
 ### 3. See the live data
 
