@@ -90,8 +90,9 @@ export function claimsHtml(c: Claims | undefined, esc: (t: string) => string): s
 }
 const STATUS: Record<LaneState['status'], string> = { starting: 'starting', thinking: 'thinking', tool: 'looking it up', writing: 'writing', done: 'done', failed: 'stopped with an error', stopped: 'stopped' };
 
-/** a part of the answer frame (compare-run.ts promptFor: "1. Short answer", "2. Facts", "3. What cannot be answered"), alone on its line */
-const ANSWER_PART = /^\s*[123]\.\s+(Short answer|Facts|What cannot be answered)\s*$/i;
+/** a part of the answer frame (compare-run.ts promptFor: "1. Short answer", "2. Facts", "3. What cannot be answered"), alone on its line,
+ *  bold or not ("1. **Short answer**", QA #700) */
+const ANSWER_PART = /^\s*(?:\*\*)?([123]\.)\s+(?:\*\*)?(Short answer|Facts|What cannot be answered)(?:\*\*)?\s*$/i;
 
 /** the answer as HTML: escaped, then headings, lists, tables, **bold**, `code` — nothing else */
 export function answerHtml(text: string, esc: (t: string) => string): string {
@@ -110,7 +111,8 @@ export function answerHtml(text: string, esc: (t: string) => string): string {
     const h = /^(#{1,4})\s+(.*)$/.exec(l);
     if (h) { out.push(`<h4>${inline(h[2]!)}</h4>`); continue; }
     // the three parts of the answer frame both sessions are given are its headings, not a list (QA review 0.3.1: "• Short answer")
-    if (ANSWER_PART.test(l)) { out.push(`<h4>${inline(l.trim())}</h4>`); continue; }
+    const part = ANSWER_PART.exec(l);
+    if (part) { out.push(`<h4>${inline(`${part[1]!} ${part[2]!}`)}</h4>`); continue; }
     if (/^\s*([-*]|\d+\.)\s+/.test(l)) {
       const items: string[] = [];
       while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i]!)) { items.push(`<li>${inline(lines[i]!.replace(/^\s*([-*]|\d+\.)\s+/, ''))}</li>`); i++; }

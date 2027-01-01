@@ -11,6 +11,7 @@ import type { TopicRow, SemanticRow } from '@uns-explorer/views';
 import type { Gap } from '@uns-explorer/gaps';
 import { dateTime as fmt, detailHtml, esc, own } from './panels.ts';
 import { heroHtml } from './hero.ts';
+import { samePick } from './pick.ts';
 import { initResize } from './resize.ts';
 import type { ModelMap } from '@uns-explorer/ontology';
 import { layersHtml, linksInWordsHtml } from './layers.ts';
@@ -26,7 +27,6 @@ import { initStage } from './stage.ts';
 import { processShellHtml, recipeListHtml, recipeDetailHtml, filterRecipes, useCasesHtml } from './process-views.ts';
 import type { RecipeFilter } from './process-views.ts';
 import type { RecipeView, WorkRecordView } from '../main/process-views.ts';
-import { seasonal } from './season.ts';
 
 declare global { interface Window { explorer: ExplorerApi } }
 declare const __APP_VERSION__: string; // build.mjs puts package.json's version here
@@ -36,9 +36,8 @@ const api = window.explorer;
 initResize(document);
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 $('ver').textContent = __APP_LABEL__;
-// 0.2.21: the Compare stage (MCP / Claude → Compare) and the season's decoration
+// 0.2.21: the Compare stage (MCP / Claude → Compare)
 const stage = initStage(api, $, esc, (on) => showContext(on));
-if (seasonal()) { $('season').classList.remove('hidden'); document.body.classList.add('xmas'); }
 // the page of the newest release (0.2.0 V1 / U1)
 const LATEST_PAGE = 'https://github.com/TobiasLante/uns-as-code-explorer/releases/latest';
 // 0.2.24: the model of UNS-as-Code over the broker ("uns-as-code:") is named as such — never its version name "current" or a git source
@@ -185,16 +184,19 @@ async function refreshFollow(): Promise<void> {
 }
 async function showPicked(): Promise<void> {
   if (picked === '') return;
+  const same = samePick(() => `${followMode} ${picked}`);
   if (followMode === 'orders') {
     // sourceId never contains '/', the id may
     const cut = picked.indexOf('/');
     // UX-F2 (0.2.14): Follow asks the broker for what it has not loaded — say so when that takes a moment
-    const slow = setTimeout(() => { $('follow-out').innerHTML = '<p class="hint">Following the links — records not loaded yet are asked from the broker …</p>'; }, 300);
+    const slow = setTimeout(() => { if (same()) $('follow-out').innerHTML = '<p class="hint">Following the links — records not loaded yet are asked from the broker …</p>'; }, 300);
     const steps = await api.follow(picked.slice(0, cut), picked.slice(cut + 1));
     clearTimeout(slow);
+    if (!same()) return;
     $('follow-out').innerHTML = steps.length ? followHtml(steps) : '<p class="hint">That record is not on the broker any more.</p>';
   } else {
     const e = await api.explain(picked);
+    if (!same()) return;
     $('follow-out').innerHTML = e ? explainHtml(e) : '<p class="hint">No model loaded, or the decision cannot be read.</p>';
   }
 }
@@ -203,7 +205,9 @@ async function showPicked(): Promise<void> {
 async function refreshDetail(): Promise<void> {
   const panel = $('detail');
   if (selected === '') { panel.classList.add('hidden'); return; }
+  const same = samePick(() => selected);
   const d = await api.topic(selected);
+  if (!same()) return;
   if (d === undefined) { selected = ''; panel.classList.add('hidden'); return; }
   const top = panel.scrollTop;
   panel.innerHTML = detailHtml(d);
@@ -295,7 +299,9 @@ function drawAttrMapping(): void {
 
 async function showMxProfile(id: string): Promise<void> {
   mxProfile = id;
+  const same = samePick(() => mxProfile);
   const [g, file] = await Promise.all([api.profile(id), api.profileFile(id)]);
+  if (!same()) return;
   const roles = new Map(propsOf(mxMapping.props, id).flatMap((p) => (p.role ? [[p.name, p.role] as [string, string]] : [])));
   $('mx-panel').innerHTML = !g ? `<p class="hint">${esc(id)} is not a profile of the model in use.</p>`
     : classTabsHtml(clsTab) + (clsTab === 'file' ? classFileHtml(file)
@@ -372,14 +378,16 @@ async function relatedOf(profileId: string): Promise<RelatedObject[]> {
 }
 
 async function showEntity(scroll: boolean): Promise<void> {
+  const entity = mxEntity, same = samePick(() => `${mxSource} ${mxEntity}`);
   // 0.3.0: machine limits, recipes and work records from the model files — asked at once, so the view waits no longer than before
-  const ctxAsked = api.instanceContext(mxEntity);
-  const e = await api.entity(mxEntity);
+  const ctxAsked = api.instanceContext(entity);
+  const e = await api.entity(entity);
+  if (!same()) return;
   const out = $('mx-entity');
   const top = document.querySelector('main')!.scrollTop;
   if (e && !e.attributes.some((a) => a.topics.includes(mxTopic))) mxTopic = '';
   const message = mxTopic !== '' ? (await api.topic(mxTopic))?.json : undefined;
-  const joins = e ? await api.joins(mxEntity) : undefined;
+  const joins = e ? await api.joins(entity) : undefined;
   // the profiles whose records join this instance by value (no contract edge) are related objects too: their own tile, first
   const related = [...(e?.profileId ? await relatedOf(e.profileId) : [])];
   for (const g of joins?.groups ?? []) {
@@ -390,22 +398,26 @@ async function showEntity(scroll: boolean): Promise<void> {
     related.unshift({ profileId: g.profileId, name: card?.x.name ?? g.profileName, relation: field.field, inverse: true, byValue: field.field,
       domain: card?.d ?? 'other', ...(card?.x.objectModel ? { objectModel: card.x.objectModel } : {}), attributes: propsOf(mxMapping.props, g.profileId) });
   }
-  if (!joins?.groups.some((g) => g.records.some((r) => r.key === mxJoin))) mxJoin = '';
-  // below the existing cards
   const ctx = e ? await ctxAsked : undefined;
-  out.innerHTML = e ? entityHtml(e, mxTopic, message, related, joins, mxJoin) + instanceContextHtml(ctx) : `<p class="hint">${esc(mxEntity)} is not an instance of the model in use.</p>`;
+  if (!same()) return;
+  if (!joins?.groups.some((g) => g.records.some((r) => r.key === mxJoin))) mxJoin = '';
+  // the limits, recipes and work records below the existing cards
+  out.innerHTML = e ? entityHtml(e, mxTopic, message, related, joins, mxJoin) + instanceContextHtml(ctx) : `<p class="hint">${esc(entity)} is not an instance of the model in use.</p>`;
   // the tree opens down to the picked instance
   if (e && scroll) for (const p of e.path.slice(0, -1)) mxPlantExpanded.add(`i:${p}`);
   if (!scroll) document.querySelector('main')!.scrollTop = top;
 }
 
 async function showSource(): Promise<void> {
+  const same = samePick(() => mxSource);
   const d = await api.source(mxSource);
+  if (!same()) return;
   const top = document.querySelector('main')!.scrollTop;
   if (!d?.records.some((r) => r.key === mxSourceRec)) mxSourceRec = '';
   // 0.7.2-j J5c: the picked record's versions (the main process asks the broker once per record for 30 s)
   const rec = d?.records.find((r) => r.key === mxSourceRec);
   const history = d && rec ? await api.recordHistory(d.sourceId, rec.id) : undefined;
+  if (!same()) return;
   $('mx-entity').innerHTML = d ? sourceHtml(d, mxSourceRec, history) : `<p class="hint">${esc(mxSource)} is not a source of the model in use.</p>`;
   document.querySelector('main')!.scrollTop = top;
 }
@@ -1151,16 +1163,22 @@ function setupActivation(saved: Saved): void {
     $('act-go').textContent = 'Start';
   }
   const am = (t: string, err = true) => { $('act-msg').textContent = t; $('act-msg').className = `msg ${err ? 'err' : 'ok'}`; };
-  $('act-later').onclick = () => a.close();
-  $('act-go').onclick = async () => {
-    const email = ($('act-email') as HTMLInputElement).value.trim(), consent = ($('act-consent') as HTMLInputElement).checked;
-    if (email !== '' && !consent) { am('Tick the box to send your e-mail — or empty the field.'); return; }
-    ($('act-go') as HTMLButtonElement).disabled = true; am('activating …', false);
-    const r = await api.activate(email !== '' ? { email, consent } : {});
-    ($('act-go') as HTMLButtonElement).disabled = false;
+  const go = async (o: { email?: string; consent?: boolean }) => {
+    const buttons = [$<HTMLButtonElement>('act-go'), $<HTMLButtonElement>('act-later')];
+    for (const b of buttons) b.disabled = true;
+    am('activating …', false);
+    const r = await api.activate(o);
+    for (const b of buttons) b.disabled = false;
     if (!r.ok) { am(r.message); return; }
     am('Activated — connecting …', false);
     setTimeout(() => location.reload(), 600);
+  };
+  // the e-mail is optional, so the way without it connects just the same. Esc closes the window for a person with a broker of their own
+  $('act-later').onclick = () => void go({});
+  $('act-go').onclick = () => {
+    const email = ($('act-email') as HTMLInputElement).value.trim(), consent = ($('act-consent') as HTMLInputElement).checked;
+    if (email !== '' && !consent) { am('Tick the box to send your e-mail — or empty the field.'); return; }
+    void go(email !== '' ? { email, consent } : {});
   };
   a.showModal();
 }

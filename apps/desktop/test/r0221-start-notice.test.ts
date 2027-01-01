@@ -10,7 +10,7 @@
 //      day; never the key itself
 //   N3 the notice: dismissDemoNotice(until) — settings().demoNoticeSeen is that day (a key with a new day shows it again); the page has
 //      the dialog #demo-notice with its checkbox #dn-hide
-//   X1 the season: seasonal(date) on from 15 November to 6 January, off otherwise; the page has the decoration hook (#season)
+//   X1 no season's decoration any more (owner 30.12.2026: "nimm aus dem explorer das weihnachtsdesign"): neither page, style nor code has it
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -80,12 +80,8 @@ test('N3 the notice: dismissed for its day; the dialog', async () => {
   assert.ok(html.includes('<dialog id="demo-notice"') && /id="dn-hide"/.test(d.slice(0, 3000)));
 });
 
-test('X1 the season', async () => {
-  const { seasonal } = await import('../src/renderer/season.ts');
-  for (const d of ['2026-11-15', '2026-11-25', '2026-12-24', '2027-01-06']) assert.equal(seasonal(new Date(d + 'T12:00:00')), true, d);
-  for (const d of ['2026-11-14', '2027-01-07', '2026-07-01']) assert.equal(seasonal(new Date(d + 'T12:00:00')), false, d);
-  const html = readFileSync(join(app, 'dist', 'index.html'), 'utf8');
-  assert.ok(/id="season"/.test(html));
+test('X1 no season\'s decoration', () => {
+  for (const f of ['index.html', 'style.css', 'renderer.js']) assert.doesNotMatch(readFileSync(join(app, 'dist', f), 'utf8'), /xmas|stage-snow|seasonal|twinkle|❄/, f);
 });
 
 // N4 (owner 18.11.2026 ~19:35Z UTC: "wieso ist die demo plant bis 27.11. offen laut pop up?" — an older demo key the person had typed

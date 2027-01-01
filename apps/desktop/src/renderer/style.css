@@ -477,44 +477,8 @@ dialog.notice h2 span { color: var(--orange); }
 @keyframes pop { from { transform: scale(.85); opacity: 0; } to { transform: none; opacity: 1; } }
 @media (max-width: 980px) { .lanes { grid-template-columns: 1fr; } .vs { writing-mode: horizontal-tb; text-align: center; } .lane-stats { grid-template-columns: repeat(3, 1fr); } }
 
-/* ── the season (15 Nov – 6 Jan): a string of lights under the header, snow on the stage — quiet, never in the way ─────────────────── */
-.season { position: fixed; left: 0; right: 0; top: 0; height: 0; pointer-events: none; z-index: 5; }
-body.xmas .bar { position: relative; }
-body.xmas .bar::after { content: ''; position: absolute; left: 0; right: 0; bottom: -5px; height: 8px; pointer-events: none;
-  background:
-    radial-gradient(circle at 10px 4px, #e0457b 0 2.6px, transparent 3.2px) 0 0 / 60px 8px repeat-x,
-    radial-gradient(circle at 30px 4px, #ffcc4d 0 2.6px, transparent 3.2px) 0 0 / 60px 8px repeat-x,
-    radial-gradient(circle at 50px 4px, #3fbf8f 0 2.6px, transparent 3.2px) 0 0 / 60px 8px repeat-x;
-  animation: twinkle 2.4s ease-in-out infinite; }
-body.xmas .brand::after { content: '❄'; margin-left: 6px; color: #8ea4d6; font-size: 12px; vertical-align: 2px; }
-@keyframes twinkle { 50% { opacity: .55; filter: saturate(1.4); } }
-.stage-snow { display: none; }
-body.xmas .stage-snow { display: block; position: absolute; inset: 0; pointer-events: none; z-index: 0; opacity: .55;
-  background-image:
-    radial-gradient(2px 2px at 20px 30px, #fff 50%, transparent 51%), radial-gradient(1.5px 1.5px at 120px 80px, #fff 50%, transparent 51%),
-    radial-gradient(2.5px 2.5px at 200px 160px, #fff 50%, transparent 51%), radial-gradient(1.5px 1.5px at 300px 40px, #fff 50%, transparent 51%),
-    radial-gradient(2px 2px at 360px 220px, #fff 50%, transparent 51%), radial-gradient(1px 1px at 80px 260px, #fff 50%, transparent 51%);
-  background-size: 400px 300px; animation: snow 18s linear infinite; }
-@keyframes snow { from { background-position: 0 0; } to { background-position: 60px 300px; } }
-/* more snow (owner 24.11.2026: „mach mehr schneeflocke“): two more layers, smaller and faster in front, larger and slower behind */
-body.xmas .stage-snow::before, body.xmas .stage-snow::after { content: ''; position: absolute; inset: 0; pointer-events: none; }
-body.xmas .stage-snow::before {
-  background-image:
-    radial-gradient(1.5px 1.5px at 40px 60px, #fff 50%, transparent 51%), radial-gradient(1px 1px at 150px 20px, #fff 50%, transparent 51%),
-    radial-gradient(1.5px 1.5px at 230px 110px, #fff 50%, transparent 51%), radial-gradient(1px 1px at 90px 170px, #fff 50%, transparent 51%),
-    radial-gradient(1.5px 1.5px at 270px 200px, #fff 50%, transparent 51%), radial-gradient(1px 1px at 10px 230px, #fff 50%, transparent 51%),
-    radial-gradient(1px 1px at 190px 250px, #fff 50%, transparent 51%), radial-gradient(1.5px 1.5px at 130px 130px, #fff 50%, transparent 51%);
-  background-size: 300px 260px; animation: snow-front 11s linear infinite; }
-body.xmas .stage-snow::after { opacity: .8;
-  background-image:
-    radial-gradient(3px 3px at 60px 90px, #fff 50%, transparent 51%), radial-gradient(2.5px 2.5px at 340px 30px, #fff 50%, transparent 51%),
-    radial-gradient(3px 3px at 460px 250px, #fff 50%, transparent 51%), radial-gradient(2.5px 2.5px at 220px 330px, #fff 50%, transparent 51%),
-    radial-gradient(3px 3px at 520px 140px, #fff 50%, transparent 51%);
-  background-size: 560px 400px; animation: snow-back 26s linear infinite; }
-@keyframes snow-front { from { background-position: 0 0; } to { background-position: -40px 260px; } }
-@keyframes snow-back { from { background-position: 0 0; } to { background-position: 80px 400px; } }
-@media (prefers-reduced-motion: reduce) { body.xmas .stage-snow, body.xmas .stage-snow::before, body.xmas .stage-snow::after, body.xmas .bar::after, .lane-status, .sq-label, .caret, .pill { animation: none !important; } }
-.stage .hidden, .edition.hidden, .season.hidden { display: none !important; }
+@media (prefers-reduced-motion: reduce) { .lane-status, .sq-label, .caret, .pill { animation: none !important; } }
+.stage .hidden, .edition.hidden { display: none !important; }
 /* 0.2.21 after the first look (probe screenshots): the lanes fill the screen once a run is shown; the stats stay in view */
 .stage { display: flex; flex-direction: column; height: calc(100vh - 150px); }
 .stage:fullscreen { height: 100vh; }
@@ -551,8 +515,6 @@ body.xmas .stage-snow::after { opacity: .8;
    text stays in the tooltip), the count never shrinks */
 .pill { flex: 0 1 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pill.more { flex: none; min-width: 0; color: var(--s-mute); background: transparent; border-style: dashed; }
-body.xmas .bar { padding-bottom: 14px; }
-body.xmas .bar::after { bottom: 2px; }
 .banner.demo-ended { background: var(--orange-soft); border-color: var(--orange-line); color: var(--orange-ink); }
 .banner.demo-ended button { margin-left: 8px; background: var(--orange); color: #fff; border: 0; border-radius: 6px; padding: 4px 12px; font: inherit; font-weight: 600; cursor: pointer; }
 /* 0.2.21: Compare's three ways — Claude Desktop (two windows / one after the other) and live (needs Claude Code) */
@@ -682,9 +644,7 @@ body.xmas .bar::after { bottom: 2px; }
 #compare-stage .stage-brand, #compare-stage .stage-title,
 #compare-stage .stage-question, #compare-stage .stage-look, #compare-stage .stage-foot, #compare-stage #stage-questions { display: none !important; }
 #compare-stage { padding: 14px 18px; min-height: 0; height: auto; }
-/* the snow lies under everything; the content lies above it (one layer each, nothing over the answers) */
-#compare-stage > .stage-snow { z-index: 0; }
-#compare-stage > :not(.stage-snow):not(.stage-head) { position: relative; z-index: 1; }
+#compare-stage > :not(.stage-head) { position: relative; z-index: 1; }
 #compare-stage > .stage-head { z-index: 2; }
 #compare-stage .stage-head { position: absolute; top: 10px; right: 14px; margin: 0; }
 #compare-stage .stage-head .ghost { padding: 4px 10px; font-size: 12px; }
@@ -736,13 +696,6 @@ body.presenting #compare-stage .lane-answer { font-size: 16px; }
 .stage-verdict td.win { color: #7fd69a; font-weight: 700; } .stage-verdict td.win::after { content: ' ✓'; }
 .stage-verdict td.na { color: var(--s-faint); }
 .verdict-note { margin: 8px 0 0; font-size: 12px; color: var(--s-faint); }
-/* snow on both windows (owner 21.11.2026: „auf den beiden fenster oben schnee“) — only in the season */
-body.xmas #compare-stage .lane { overflow: visible; }
-/* snow on both windows, owner 22.11.2026 „den schnee kannst du schöner machen“: an irregular cap with soft drifts and a few drips */
-body.xmas #compare-stage .lane::before { display: block !important; content: ''; position: absolute; left: -3px; right: -3px; top: -12px; height: 28px; pointer-events: none; z-index: 3; border-radius: 14px 14px 0 0;
-  background: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20420%2030%22%20preserveAspectRatio%3D%22none%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23ffffff%22%2F%3E%3Cstop%20offset%3D%22.7%22%20stop-color%3D%22%23f2f7ff%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23d9e6fb%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Cpath%20fill%3D%22url%28%23g%29%22%20d%3D%22M0%209%20C18%203%2034%204%2052%208%20C66%2011%2074%206%2092%205%20C114%204%20126%2010%20146%209%20C160%208%20168%203%20188%204%20C212%205%20222%2011%20244%2010%20C262%209%20270%205%20290%206%20C308%207%20318%2012%20338%2010%20C356%208%20366%204%20386%205%20C400%206%20410%208%20420%209%20L420%2014%20C414%2015%20410%2015%20406%2014%20C402%2022%20398%2022%20396%2015%20C380%2016%20366%2013%20350%2015%20C344%2016%20342%2024%20337%2024%20C333%2024%20333%2017%20330%2016%20C312%2015%20300%2017%20286%2015%20C270%2014%20262%2017%20246%2016%20C242%2021%20238%2021%20236%2016%20C218%2015%20206%2018%20190%2016%20C176%2014%20168%2017%20152%2016%20C148%2027%20141%2027%20140%2017%20C124%2016%20112%2014%2096%2016%20C80%2018%2070%2015%2056%2015%20C50%2015%2048%2021%2045%2021%20C41%2021%2042%2016%2038%2015%20C24%2014%2012%2016%200%2014%20Z%22%2F%3E%3Cpath%20fill%3D%22%23ffffff%22%20opacity%3D%22.9%22%20d%3D%22M0%209%20C18%203%2034%204%2052%208%20C66%2011%2074%206%2092%205%20C114%204%20126%2010%20146%209%20C160%208%20168%203%20188%204%20C212%205%20222%2011%20244%2010%20C262%209%20270%205%20290%206%20C308%207%20318%2012%20338%2010%20C356%208%20366%204%20386%205%20C400%206%20410%208%20420%209%20L420%2011%20C400%209%20388%208%20370%209%20C340%2011%20300%2010%20270%209%20C230%208%20200%2010%20160%2010%20C120%2010%2090%209%2060%2010%20C40%2011%2020%2011%200%2012%20Z%22%2F%3E%3C%2Fsvg%3E") left top / 420px 28px repeat-x; filter: drop-shadow(0 2px 3px rgba(10, 20, 40, .35)); }
-body.xmas #compare-stage .lane.plant::before { background-position: -170px top; }
-body.xmas #compare-stage .stage-verdict { position: relative; }
 .stage-verdict td.hit { color: #7fd69a; font-weight: 700; } .stage-verdict td.miss { color: #ff8f8f; }
 .stage-verdict tr.sum td { font-weight: 700; color: var(--s-ink); } .stage-verdict .exp { color: var(--s-faint); font-size: 12px; margin-left: 6px; }
 /* an empty status (a new question, nothing run yet) shows no empty capsule */

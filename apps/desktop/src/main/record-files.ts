@@ -1,7 +1,8 @@
 // 0.2.22 context layer (owner 20.11.2026: „99% nach ISA-95“, „gleiche daten“): the comparison's files from UNSaC's ISA-95 Work Record —
 // the raw records of each source the record holds (both lanes, complete for the anchor), the signals view as the signal file (both lanes),
 // and the record itself with each entry's path (the model lane). Nothing is joined here.
-import { csv } from './compare.ts';
+import { drain, drainAsync } from '@uns-explorer/views';
+import { csvCell } from './compare.ts';
 import type { ExportFile } from './compare.ts';
 
 type Entry = { informationObjectType?: string; object?: { class?: string; id?: string; sourceId?: string; subject?: string; at?: string }; path?: unknown[]; recordTimestamp?: string; data?: Record<string, unknown> };
@@ -20,14 +21,40 @@ export function signalRows(element: string, w: { from?: string; to?: string; sig
 }
 export const SIGNAL_HEAD = ['machine', 'attribute', 'kind', 'unit', 'value', 'from', 'to', 'count', 'min', 'max', 'avg'];
 
-export function recordFiles(rec: Record<string, unknown>): { both: ExportFile[]; plant: ExportFile[]; notes: string[]; signalRequests: { element: string; request: Record<string, unknown> }[] } {
+type RecordFiles = { both: ExportFile[]; plant: ExportFile[]; notes: string[]; signalRequests: { element: string; request: Record<string, unknown> }[] };
+/** the files of a work record, made in one go — it holds the thread for the whole record, which is why the app's main process uses recordFilesAsync */
+export function recordFiles(rec: Record<string, unknown>): RecordFiles { return drain(recordFileSteps(rec)); }
+/** the same files with the event loop let through: an order's record holds thousands of entries, and each is read several times (its columns,
+ *  its row, its path, its JSON) — in one piece that held the window for over half a second on a busy computer */
+export const recordFilesAsync = (rec: Record<string, unknown>): Promise<RecordFiles> => drainAsync(recordFileSteps(rec));
+
+/** JSON.stringify(rec, null, 1) with `entries` as the record's entries, written one entry at a time */
+function* recordJsonSteps(rec: Record<string, unknown>, entries: readonly Entry[]): Generator<void, string> {
+  const fields: string[] = [];
+  // a line break in the output is always one of the layout (JSON escapes those inside a text), so a value moves in by indenting each line
+  const put = (json: string, indent: string): string => json.replaceAll('\n', `\n${indent}`);
+  for (const [k, v] of Object.entries({ ...rec, entries })) {
+    if (k !== 'entries') { const json = JSON.stringify(v, null, 1) as string | undefined; if (json !== undefined) fields.push(` ${JSON.stringify(k)}: ${put(json, ' ')}`); continue; }
+    const items: string[] = [];
+    for (const e of entries) { items.push(`  ${put(JSON.stringify(Object.fromEntries(Object.entries(e).filter(([f]) => f !== 'data')), null, 1), '  ')}`); yield; }
+    fields.push(items.length === 0 ? ' "entries": []' : ` "entries": [\n${items.join(',\n')}\n ]`);
+  }
+  return `{\n${fields.join(',\n')}\n}`;
+}
+
+// yields after each entry; drainAsync decides when a slice is long enough
+function* recordFileSteps(rec: Record<string, unknown>): Generator<void, RecordFiles> {
   const entries = (Array.isArray(rec['entries']) ? rec['entries'] : []) as Entry[];
   const bySource = new Map<string, Entry[]>();
-  for (const e of entries) { const s = e.object?.sourceId; if (s === undefined || e.data === undefined) continue; const g = bySource.get(s) ?? []; g.push(e); bySource.set(s, g); }
+  for (const e of entries) { const s = e.object?.sourceId; if (s === undefined || e.data === undefined) continue; const g = bySource.get(s) ?? []; g.push(e); bySource.set(s, g); yield; }
   const both: ExportFile[] = [];
   for (const [src, es] of bySource) {
-    const head = [...new Set(es.flatMap((e) => Object.keys(e.data ?? {})))];
-    both.push({ name: `${src}.csv`, rows: es.length, text: csv(head, es.map((e) => head.map((h) => e.data?.[h] ?? ''))) });
+    const keys = new Set<string>();
+    for (const e of es) { for (const k of Object.keys(e.data ?? {})) keys.add(k); yield; }
+    const head = [...keys];
+    const lines = [head.map(csvCell).join(',')];
+    for (const e of es) { const d = e.data; lines.push(head.map((h) => csvCell(d?.[h] ?? '')).join(',')); yield; }
+    both.push({ name: `${src}.csv`, rows: es.length, text: lines.join('\r\n') + '\r\n' });
   }
   // own 8D run 23.11.2026: the model lane had sim-v5-qms-ncr.csv with the order's 10 NCRs, searched it for the order number, found none
   // (an NCR names its inspection lot) and wrote "no NCR exists" — each file now says that every row is in the record, of which ISA-95 type,
@@ -41,7 +68,7 @@ export function recordFiles(rec: Record<string, unknown>): { both: ExportFile[];
   const fileNotes: string[] = [];
   for (const [src, es] of bySource) {
     const ways = new Map<string, number>();
-    for (const e of es) { const w = `${e.informationObjectType ?? e.object?.class ?? '?'}${Array.isArray(e.path) && e.path.length > 0 ? ` reached by ${pathText(e.path)}` : ' (the anchor itself)'}`; ways.set(w, (ways.get(w) ?? 0) + 1); }
+    for (const e of es) { const w = `${e.informationObjectType ?? e.object?.class ?? '?'}${Array.isArray(e.path) && e.path.length > 0 ? ` reached by ${pathText(e.path)}` : ' (the anchor itself)'}`; ways.set(w, (ways.get(w) ?? 0) + 1); yield; }
     fileNotes.push(`${src}.csv: ${es.length} row${es.length === 1 ? '' : 's'}, every one in the work record ${String(rec['workRecordSpecificationID'] ?? '')} of ${anchor.type ?? '?'} ${anchor.id ?? '?'} — ${[...ways].map(([w, n]) => `${n} × ${w}`).join('; ')}`);
   }
   // QA #635: a site's record (the morning's) holds views and no entries by design; "0 rows" without a word was read as "came back empty"
@@ -57,8 +84,8 @@ export function recordFiles(rec: Record<string, unknown>): { both: ExportFile[];
   // the model lane: the record with each entry's type, object and path — the data stays in the raw files
   // R1 (owner 21.11. „bringe das alles ein“): every field of an entry but its data goes on — the ISA-95 InformationObjectType of the norm
   // list (B2MML 0701) next to the model class, the anchor marking and whatever the record carries; nothing is picked here
-  const slim = { ...(about !== undefined ? { about } : {}), ...rec, entries: entries.map((e) => Object.fromEntries(Object.entries(e).filter(([k]) => k !== 'data'))) };
-  const plant: ExportFile[] = [{ name: 'work-record.json', rows: entries.length, text: JSON.stringify(slim, null, 1) + '\n' }];
+  const json = yield* recordJsonSteps({ ...(about !== undefined ? { about } : {}), ...rec }, entries);
+  const plant: ExportFile[] = [{ name: 'work-record.json', rows: entries.length, text: json + '\n' }];
   return { both, plant, notes, signalRequests };
 }
 

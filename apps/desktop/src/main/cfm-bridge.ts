@@ -65,6 +65,8 @@ export async function cfmBridgeFiles(session: Session, model: Model, siteName: s
       const keyOf = (col: string) => { const a = spec.columns[col]!; return a.startsWith('@date:') ? `@day:${pick(a.slice(6))}` : a.startsWith('@') ? undefined : pick(a); };
       const groupBy = [...new Set([...head0.filter((c) => !sumAttr.has(c)).map(keyOf).filter((x): x is string => x !== undefined), ...machineFields.map((f) => f.field)])];
       const zone = typeof siteInst?.['timeZone'] === 'string' ? siteInst['timeZone'] : 'UTC';
+      // the first time in a zone loads the zone's data: not in one piece with what the preparation did just before
+      await breathe();
       const now0 = Date.now();
       // the window is placed by the attribute the days are bucketed by (UNSaC's default is the envelope time)
       const dayCol = spec.grain.find((g) => spec.columns[g]?.startsWith('@date:'));
@@ -88,7 +90,7 @@ export async function cfmBridgeFiles(session: Session, model: Model, siteName: s
       let wo = await all();
       if (!Array.isArray(wo.groups) && /cursor expired/.test(`${wo.error ?? ''} ${wo.why ?? ''}`)) wo = await all();
       if (Array.isArray(wo.groups)) {
-        const rows = wo.groups.map((g) => head0.map((col) => {
+        const groupRow = (g: NonNullable<WinReply['groups']>[number]): unknown[] => head0.map((col) => {
           const a = spec.columns[col]!;
           if (sumAttr.has(col)) return g.sums?.[sumAttr.get(col)!]?.value ?? '';
           if (a === '@element_id') {
@@ -99,10 +101,14 @@ export async function cfmBridgeFiles(session: Session, model: Model, siteName: s
           }
           const k = keyOf(col);
           return k !== undefined ? g.key[k] ?? '' : '';
-        }));
+        });
+        // the preparation makes the work record's files at the same time: this answer's rows are pieces of work of their own
+        await breathe();
+        const rows: unknown[][] = [];
+        for (const g of wo.groups) { rows.push(groupRow(g)); if (rows.length % STEP === 0) await breathe(); }
         notes.push(`${spec.file}: summed by UNSaC (window query) over ${req.from} … ${req.to} by ${wo.time ?? 'its event time'} in zone ${wo.zone ?? zone}: ${wo.scanned ?? '?'} records scanned, ${wo.groups.length} groups, ${wo.complete === false ? 'NOT complete' : 'complete'}`);
         for (const n of wo.notes ?? []) notes.push(`${spec.file}: UNSaC: ${n}`);
-        files.push({ name: spec.file, rows: rows.length, text: csv(head0, rows) });
+        files.push({ name: spec.file, rows: rows.length, text: await csvAsync(head0, rows) });
         continue;
       }
       notes.push(`${spec.file}: the window query is not available (${wo.unavailable ?? ([wo.error, wo.why].filter(Boolean).join(': ') || 'no answer')}) — the rows below are only the records the Explorer holds, not summed by UNSaC`);

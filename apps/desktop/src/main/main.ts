@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createHandlers, MAIN_ONLY } from './handlers.ts';
 import { keychainFrom } from './keychain.ts';
-import { createBrowserTrust, fingerprintOf, trustSystemCertificates, wireMainNet } from './net-route.ts';
+import { createBrowserTrust, createFreshProbe, fingerprintOf, trustSystemCertificates, wireMainNet } from './net-route.ts';
 import { callTool, DEFAULT_MCP_PORT, listTools, startMcpHost } from './mcp-host.ts';
 import { spawn } from 'node:child_process';
 import { detectPython, findClaude } from './compare-run.ts';
@@ -26,12 +26,14 @@ const validated = new Map<string, string[]>();
 const leafOf = new Map<string, string>();
 // The chain walk below goes from the leaf up through issuerCert and stops at 10 certificates (a guard against a looping issuer chain) or
 // at a self-issued root (its issuerCert is itself), so the root is the last entry. A leaf that is not a PEM gets no fingerprint, so no verdict.
-void app.whenReady().then(() => session.defaultSession.setCertificateVerifyProc((req, done) => {
+const recordVerdicts = (s: Electron.Session) => s.setCertificateVerifyProc((req, done) => {
   if (req.verificationResult === 'net::OK') { const chain: string[] = []; for (let c: Electron.Certificate | undefined = req.validatedCertificate; c !== undefined && chain.length < 10; c = c.issuerCert === c ? undefined : c.issuerCert) chain.push(c.data); validated.set(req.hostname, chain); try { leafOf.set(req.hostname, fingerprintOf(req.certificate.data)); } catch { /* not a PEM: no verdict for it */ } }
   done(-3);   // Chromium's own verdict stands
-}));
-// the browser looks at a host now (Chromium's network stack; its verify proc above records what it validated)
-const probe = (url: string) => app.whenReady().then(() => net.fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(10000) }));
+});
+void app.whenReady().then(() => recordVerdicts(session.defaultSession));
+// the browser looks at a host now, over a new connection in a session of the host's own (in memory only), so that its verify proc above
+// always runs and records what Chromium validated (net-route.ts createFreshProbe)
+const probe = createFreshProbe(async (host) => { await app.whenReady(); const s = session.fromPartition(`trust:${host}`); recordVerdicts(s); return s; });
 const browserTrust = createBrowserTrust(probe, (host) => validated.get(host));
 // A long-running session must not stay refused after a certificate changes (e.g. a reconnect): the browser's verdict is asked again
 // when it does not vouch for the certificate the host shows now, and it holds through the system's proxy too (net-route.ts wireMainNet)

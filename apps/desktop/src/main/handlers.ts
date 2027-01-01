@@ -27,11 +27,11 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { compareQuestions, recordRequest, systemExports, writeExport } from './compare.ts';
-import { createPeriodStore, type PeriodRecord, type PeriodStore } from './period-store.ts';
+import { createPeriodStore, loadAll, type PeriodRecord, type PeriodStore } from './period-store.ts';
 import { cfmBridgeFiles } from './cfm-bridge.ts';
 import { signalsExport, signalsStepDetail } from './signals-export.ts';
-import { periodOf, recordFiles, signalRows, SIGNAL_HEAD } from './record-files.ts';
-import { caseWindowAsync, isErp, claimCheck, factCheckAsync, withKeyShortfall, withRecordCounts, historianSpan, userExportsAsync, userKeysAsync, useCaseSystems, recordTimeFields, recordViaSources, exportNotes, asOfPeriod, exportPool } from './export-lane.ts';
+import { periodOf, recordFilesAsync, signalRows, SIGNAL_HEAD } from './record-files.ts';
+import { caseWindowAsync, isErp, claimCheck, factCheckAsync, withKeyShortfall, withRecordCounts, historianSpan, userExportsAsync, userKeysAsync, useCaseSystems, recordTimeFields, recordViaSources, exportNotes, siteExportSearch, asOfPeriod, exportPool } from './export-lane.ts';
 import type { CompareInputs } from './compare-run.ts';
 import type { ExportFile } from './compare.ts';
 import { csv } from './compare.ts';
@@ -566,6 +566,12 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
       // 0.2.21 (.69, 19.11.2026: an old personal key kept in the profile beat the 2-hour key): in a download with an activation the demo
       // broker uses the activation's key — a personal key only when typed for this connection, never a stored one silently
       const actDemo = isDemo(req.url) && req.kind === 'nats' && req.credsFile === undefined && activationOf(env.defaultsFile) !== undefined;
+      // no key yet (the activation window was closed) or its 2 hours are over: Connect gets one first, as the reconnect does — the broker
+      // would only refuse the connection
+      if (actDemo && req.accessKey === undefined && await activationKey() === undefined) {
+        const a = await self.activate({});
+        if (!a.ok) return { ok: false, reason: 'auth', message: a.message };
+      }
       // finding 6: a stored secret comes from the main process, never from the page
       const secrets = actDemo ? {} : await storedSecrets(req);
       if ('message' in secrets) return { ok: false, reason: 'auth', message: secrets.message };
@@ -1340,6 +1346,8 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
     const siteSpec = (bridgeSpec as unknown as { workRecords?: Record<string, { spec: string; anchorType: string }> }).workRecords?.[qObj?.id ?? ''];
     const siteCtx = siteSpec?.anchorType === 'Site' ? mcpContext() : undefined;
     const m0 = model;
+    // the systems read over the report's period, with where it starts: their exports hold more than the newest records
+    const readSince = new Map<string, string>();
     if (siteSpec !== undefined && siteCtx?.workRecord !== undefined && s === session) {
       const head = (await siteCtx.workRecord({ spec: siteSpec.spec, anchor: { type: 'Site', id: m0.site } })).result;
       // only the systems of the classes the record sums (the morning: the confirmations) — every system since yesterday ran the laptop out
@@ -1351,7 +1359,7 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
         const st = step(`${period.classes.join(', ')} since ${new Date(period.from).toISOString().slice(0, 16)}Z (the report's period, left and right)`);
         let n = 0;
         const cut: string[] = [];
-        for (const id of srcIds) { const r = await readPeriod(id, period.from); n += r?.read ?? 0; if (r?.complete !== true) cut.push(id); await breathe(); }
+        for (const id of srcIds) { const r = await readPeriod(id, period.from); n += r?.read ?? 0; if (r?.complete === true) readSince.set(id, new Date(period.from).toISOString()); else cut.push(id); await breathe(); }
         // 0.2.23-rc1: a period that did not come whole is said, both sides read the same files
         st.detail = `${n.toLocaleString('en')} records read from ${srcIds.length} system${srcIds.length === 1 ? '' : 's'}${cut.length > 0 ? ` — not read to the end: ${cut.join(', ')}` : ''}`;
       }
@@ -1413,7 +1421,9 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
         wrStep.detail = recordCountDetail(wr.result);
       }
       if (wr.result !== undefined) {
-        const rf = recordFiles(wr.result);
+        // the record may have come together with the bridge's window answer: their work never adds up to one long piece
+        await breathe();
+        const rf = await recordFilesAsync(wr.result);
         for (const f of rf.both) { placeRecordFile(f); fromRecord.add(f.name); }
         // the signals view: one signals query per machine as the record asks it (every page), one file for both lanes
         await addSignalsView(ctxR, rf.signalRequests, files);
@@ -1447,7 +1457,7 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
         let piece: PeriodRecord[] = [], passed = 0;
         // the records of a piece are asked for together: what lies on disk is read beside the app
         const readPiece = async () => {
-          const texts = await Promise.all(piece.map((r) => r.load()));
+          const texts = await loadAll(piece);
           piece.forEach((r, i) => periodPool.push({ sourceId: r.sourceId, id: r.id, data: JSON.parse(texts[i]!) as Record<string, unknown> }));
           piece = [];
           await breathe();
@@ -1459,17 +1469,17 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
         await readPiece();
         const pool = exportPool(recordEntries, periodPool, snapshot);
         const span = qObj?.window;
-        const asked = span !== undefined && plantSite !== undefined ? { from: Date.parse(span.from), to: Date.parse(span.to), timeField: recordTimeFields(plantSite, plantModel.profiles, wrSpec.spec), via: recordViaSources(plantSite, plantModel.profiles, wrSpec.spec) } : undefined;
+        const asked = span !== undefined && plantSite !== undefined ? { from: Date.parse(span.from), to: Date.parse(span.to), timeField: recordTimeFields(plantSite, plantModel.profiles, wrSpec.spec), via: recordViaSources(plantSite, plantModel.profiles, wrSpec.spec), entries: recordEntries } : undefined;
         const ux = await userExportsAsync(systems, keys, Date.now(), pool, caseWin, asked);
         recipe = withRecordCounts(ux.recipe, recordOf);
         plainFiles = [...ux.files];
         exStep.detail = `${ux.files.reduce((a, f) => a + f.rows, 0).toLocaleString('en')} rows from ${ux.files.length} system${ux.files.length === 1 ? '' : 's'}`;
-        // the site (morning report, machine names): a user exports every system whole — the record's views (names, window sums, signals)
+        // the site (morning report, machine names): a user exports every system, no key searched — the record's views (names, window sums, signals)
         // are UNSaC's and stay on the right (own runs 21.11.: those records hold views only, the export lane got an empty folder)
         if (wrSpec.anchorType === 'Site') {
           plainFiles = files.filter((f) => !f.name.startsWith('_') && !/^machine-signals-window/.test(f.name));
-          recipe = plainFiles.map((f) => ({ system: f.name.replace(/\.csv$/, ''), search: 'the whole export of the system', rows: f.rows, inRecord: 0 }));
-          exStep.detail = `${plainFiles.reduce((a, f) => a + f.rows, 0).toLocaleString('en')} rows from ${plainFiles.length} system${plainFiles.length === 1 ? '' : 's'} (each whole)`;
+          recipe = plainFiles.map((f) => ({ system: f.name.replace(/\.csv$/, ''), search: siteExportSearch(readSince.get(f.name.replace(/\.csv$/, ''))), rows: f.rows, inRecord: 0 }));
+          exStep.detail = `${plainFiles.reduce((a, f) => a + f.rows, 0).toLocaleString('en')} rows from ${plainFiles.length} system${plainFiles.length === 1 ? '' : 's'} (all the Explorer read)`;
         }
         // the historian export: the machines the exported records name, under that raw name, over the span chosen by historianSpan (up to now for a machine anchor, otherwise at most 48 h)
         if (ux.window !== undefined && ux.machines.length > 0 && ctxR.machineSignals !== undefined) plainFiles.push(...await historianExport(ctxR, ux.window, ux.machines, wrSpec.anchorType));
@@ -1526,8 +1536,8 @@ export function createHandlers(env: HandlerEnv = {}): Handlers {
       if (bridge !== undefined) bridge.files.push(...recordPlant);
       lanes = await prepareLanes(join(env.claude.workDir, 'lanes'), files, join(claudeDirOf(env), 'unsac-context'), `http://127.0.0.1:${mcpHost?.port ?? mcpConfig().port}/mcp`, join(claudeDirOf(env), CFM), bridge, plainFiles);
       inputs = {
-        plain: (plainFiles ?? files).filter((f) => !f.name.startsWith('_')).map((f) => ({ name: f.name, rows: f.rows, what: plainFiles !== undefined ? (f.name.startsWith('historian') ? 'historian export (raw machine names)' : wrSpec?.anchorType === 'Site' ? 'system export (whole)' : 'system export (search by key)') : 'system export' })),
-        plant: [...files.filter((f) => !f.name.startsWith('_')).map((f) => ({ name: f.name, rows: f.rows, what: fromRecord.has(f.name) ? 'records of the work record' : /^machine-signals-window/.test(f.name) && recordDone ? 'signals view of the work record' : 'system export (whole)' })),
+        plain: (plainFiles ?? files).filter((f) => !f.name.startsWith('_')).map((f) => ({ name: f.name, rows: f.rows, what: plainFiles !== undefined ? (f.name.startsWith('historian') ? 'historian export (raw machine names)' : wrSpec?.anchorType === 'Site' ? 'system export (all the Explorer read)' : 'system export (search by key)') : 'system export' })),
+        plant: [...files.filter((f) => !f.name.startsWith('_')).map((f) => ({ name: f.name, rows: f.rows, what: fromRecord.has(f.name) ? 'records of the work record' : /^machine-signals-window/.test(f.name) && recordDone ? 'signals view of the work record' : 'system export (all the Explorer read)' })),
           ...(bridge?.files ?? []).map((f) => ({ name: f.name, rows: f.rows, what: f.name.startsWith('work-record') ? 'ISA-95 work record (paths)' : 'Claude for Manufacturing bridge' })),
           { name: 'MCP uns-explorer', rows: 0, what: 'UNS-as-Code tools: work_record, signals, limits, names' }],
         recipe,

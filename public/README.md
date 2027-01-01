@@ -11,16 +11,16 @@ applies. It only reads; it never changes anything in the plant.
 **Compare** — the same question to Claude twice: once with the data as Anthropic's Claude for Manufacturing reads it today, once
 with the UNS-as-Code context layer. You see side by side what the context changes, and a fixed rule checks both answers.
 
-### Try it now — no login, no account, until 31 December 2026
+### Try it now — no login, no account, until 1 February 2027
 
 Download the zip, unpack, start. One click on **Activate**, and you look into a running factory: injection moulding and CNC
 machines, ERP orders, quality inspections, live machine data — each value explained by the plant's model. With your own Claude account, ask Claude about it and compare
 the answers with and without the plant context. Sessions last 2 hours; the next one starts with one click. No sign-up, no
 password, no sales call. The e-mail field is optional.
 
-**[⬇ Download for Windows (zip, demo)](https://github.com/TobiasLante/uns-as-code-explorer/releases/download/v0.3.12/UNS-as-Code-Explorer-win-x64.zip)** · [all files](#download) · [step by step](#step-by-step)
+**[⬇ Download for Windows (zip, demo)](https://github.com/TobiasLante/uns-as-code-explorer/releases/download/v0.3.14/UNS-as-Code-Explorer-win-x64.zip)** · [all files](#download) · [step by step](#step-by-step)
 
-> **Version 0.3.12** (26 December 2026) — Windows 10/11. Free and open source (Apache-2.0). Feedback welcome in [Issues](../../issues).
+> **Version 0.3.14** (January 2027) — Windows 10/11. Free and open source (Apache-2.0). Feedback welcome in [Issues](../../issues).
 
 > [!IMPORTANT]
 > **Works in company networks — update to 0.3.1.** Up to 0.3.0 the Explorer did not get out of a company network that sends the
@@ -72,8 +72,8 @@ password, no sales call. The e-mail field is optional.
 
 | System | File |
 |---|---|
-| Windows 10/11, demo | [UNS-as-Code-Explorer-win-x64.zip](https://github.com/TobiasLante/uns-as-code-explorer/releases/download/v0.3.12/UNS-as-Code-Explorer-win-x64.zip) — with the 2-hour demo access to our simulated plant (e-mail optional); no installation, no admin rights |
-| Windows 10/11, setup | [UNS-as-Code-Explorer-win-x64-setup.exe](https://github.com/TobiasLante/uns-as-code-explorer/releases/download/v0.3.12/UNS-as-Code-Explorer-win-x64-setup.exe) — installs for your user (start menu, desktop); the same demo activation as the zip, and your own broker |
+| Windows 10/11, demo | [UNS-as-Code-Explorer-win-x64.zip](https://github.com/TobiasLante/uns-as-code-explorer/releases/download/v0.3.14/UNS-as-Code-Explorer-win-x64.zip) — with the 2-hour demo access to our simulated plant (e-mail optional); no installation, no admin rights |
+| Windows 10/11, setup | [UNS-as-Code-Explorer-win-x64-setup.exe](https://github.com/TobiasLante/uns-as-code-explorer/releases/download/v0.3.14/UNS-as-Code-Explorer-win-x64-setup.exe) — installs for your user (start menu, desktop); the same demo activation as the zip, and your own broker |
 | Linux | follows with the next version |
 
 Windows only. Checksums (`.sha256` next to each file) and older versions:
@@ -109,7 +109,7 @@ injection moulding and CNC machines, an ERP, a quality system and live machine d
 - The e-mail field is **optional**: only if you want notices about the demo and new versions. No sales contact; every e-mail has a
   link to unsubscribe, which deletes the address at once.
 - After 2 hours the session ends and the Explorer says so. **Reconnect** starts the next one with one click.
-- The demo plant is open until **31 December 2026**. The Explorer itself stays free, and your own broker works without any of this.
+- The demo plant is open until **1 February 2027**. The Explorer itself stays free, and your own broker works without any of this.
 
 ### 3. See the live data
 

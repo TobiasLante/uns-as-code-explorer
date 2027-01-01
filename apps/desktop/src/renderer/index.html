@@ -38,7 +38,7 @@
     <label class="act-consent"><input type="checkbox" id="act-consent"> Send me notices about this demo and updates of the Explorer. No sales contact. Every e-mail has a link to unsubscribe, which deletes my address at once; I can also ask for deletion at any time. <a href="https://uns-as-code.com/datenschutz" target="_blank" rel="noopener">Privacy</a></label>
     </div>
     <p class="msg" id="act-msg"></p>
-    <div class="wn-foot"><button type="button" id="act-later" class="ghost-btn">Later</button><button type="button" id="act-go" class="primary-btn">Activate</button></div>
+    <div class="wn-foot"><button type="button" id="act-later" class="ghost-btn">Without e-mail</button><button type="button" id="act-go" class="primary-btn">Activate</button></div>
   </dialog>
   <!-- 0.2.21 (owner 18.11.2026): the demo's access key ends — said once at start, until "don't show again" for that day -->
   <dialog id="demo-notice" class="whatsnew notice">
@@ -47,8 +47,6 @@
     <p>The Explorer itself stays free and open source (Apache-2.0), and your own broker connects as before.</p>
     <div class="wn-foot"><label><input type="checkbox" id="dn-hide"> Don't show this again</label><button type="button" id="dn-close">OK</button></div>
   </dialog>
-  <!-- 0.2.21: the season's decoration (season.ts), drawn by CSS only -->
-  <div id="season" class="season hidden" aria-hidden="true"></div>
   <main>
     <p class="banner update hidden" id="update"></p>
     <!-- 0.2.21 (owner 18.11.2026: "2 stunden laufzeit"): a demo session of an activated download ends with its key — said, never a silent reconnect -->
@@ -264,7 +262,6 @@
       </div>
       <div class="sub on" id="mcp-compare">
         <div id="compare-stage" class="stage">
-          <div class="stage-snow" aria-hidden="true"></div>
           <div class="stage-head">
             <div class="stage-brand"><img src="icon.svg" alt=""><span>UNS-as-Code <span class="or">Explorer</span></span><span class="stage-ed hidden" id="stage-edition"></span></div>
             <div class="stage-tools"><button type="button" id="stage-full" class="ghost">Present ⛶</button></div>

@@ -104,6 +104,31 @@ export function createBrowserTrust(probe: (url: string) => Promise<unknown>, cha
   };
 }
 
+/** a browser session of its own, as the fresh probe needs it (Electron's Session) */
+export type ProbeSession = { closeAllConnections(): Promise<void>; fetch(url: string, init: RequestInit): Promise<unknown> };
+
+/** One look of the browser at a host, always over a new connection. Chromium validates a certificate only when it opens a connection, and
+ *  it reuses an open one — also for another host behind the same address and certificate: the key service, asked first by the
+ *  activation, carried the look at the demo broker, whose certificate was then never validated, and Node refused the broker until the
+ *  app was started again. So each host has a session of its own (`sessionFor`), and its connections are closed before the look. Looks
+ *  at one host at the same time share one, so none closes the connection of another */
+export function createFreshProbe(sessionFor: (host: string) => ProbeSession | Promise<ProbeSession>, timeoutMs = 10000): (url: string) => Promise<unknown> {
+  const running = new Map<string, Promise<unknown>>();
+  const look = async (url: string, host: string) => {
+    const s = await sessionFor(host);
+    await s.closeAllConnections();
+    return s.fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(timeoutMs) });
+  };
+  return (url: string) => {
+    const { host } = new URL(url);
+    const now = running.get(host);
+    if (now !== undefined) return now;
+    const p = look(url, host).finally(() => { running.delete(host); });
+    running.set(host, p);
+    return p;
+  };
+}
+
 /** the SHA-256 fingerprint of a PEM certificate, in the form Node's peer certificate gives it (AA:BB:…) */
 export const fingerprintOf = (pem: string): string => new X509Certificate(pem).fingerprint256;
 

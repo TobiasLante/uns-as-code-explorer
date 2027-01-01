@@ -39,7 +39,10 @@ async function step(name, fn) {
 const visible = (sel) => page.evaluate((s) => { const e = document.querySelector(s); if (!e) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }, sel);
 // the page is never wider than the window (Windows tester 24.11.: the header ran past the edge at ~1000 px)
 const fits = () => page.evaluate(() => ({ ok: document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1, scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
-const dialogOpen = (id) => page.evaluate((i) => document.getElementById(i)?.open === true, id);
+const askDialogOpen = (id) => page.evaluate((i) => document.getElementById(i)?.open === true, id);
+// the app starts its page again by design once an activation worked; a question under way at that moment is rejected though nothing is
+// wrong. It is asked once more — Playwright answers it from the new page. Any other error (the program closed) stays an error
+const dialogOpen = (id) => askDialogOpen(id).catch((e) => { if (!/Execution context was destroyed/.test(e.message)) throw e; return askDialogOpen(id); });
 
 (async () => {
   let b;
@@ -55,7 +58,8 @@ const dialogOpen = (id) => page.evaluate((i) => document.getElementById(i)?.open
   {
     await step('activation-first', async () => ({ ok: (await dialogOpen('activate')) && !(await dialogOpen('whatsnew')) && (await visible('#act-email')) }));
     await step('activate', async () => {
-      await page.click('#act-go');
+      // one download per button, so that each way into the demo is walked on a real computer
+      await page.click(mode === 'zip' ? '#act-later' : '#act-go');
       for (let i = 0; i < 60; i++) { await wait(1000); if (!(await dialogOpen('activate'))) break; }
       const msg = (await page.textContent('#act-msg').catch(() => '')) ?? '';
       return { ok: !(await dialogOpen('activate')) || /2-hour|connected/i.test(msg), msg };

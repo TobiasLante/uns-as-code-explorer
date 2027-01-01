@@ -55,7 +55,8 @@ export interface ConnectorInfo {
   partial?: { stream: string; kind: string; read: number; subjects: number }[];
   /** 0.2.22 F18: the broker's pointer index (stream holding only index.* subjects): its name and how many pointers it held when listed */
   index?: { stream: string; pointers: number };
-  /** 0.2.0 L1: what the connection does now — open, reconnecting (with why) or closed; absent before connect */
+  /** 0.2.0 L1: what the connection does now — open, reconnecting (with why) or closed; absent before connect.
+   *  MQTT does not reconnect and gives it only once the connection is closed: absent there also means open */
   link?: { state: 'open' | 'reconnecting' | 'closed'; reason?: string };
   /** 0.2.7 UX-SC1 (owner 29.10.2026: "einloggen -> connected -> scanning"): reading what the broker holds after the connect —
    *  streams = how many hold something, done = how many are read, stream = the one being read now, read = values so far.

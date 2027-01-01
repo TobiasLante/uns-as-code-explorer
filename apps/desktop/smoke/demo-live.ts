@@ -42,8 +42,8 @@ try {
   key = typeof j.key === 'string' ? j.key : '';
   const c = key ? claims(key) : {};
   const min = c.exp ? Math.round((c.exp * 1000 - Date.now()) / 60000) : -1;
-  // the end the owner confirmed on 2026-12-24: up to that day its nearness is no fault, after it the check is red
-  const confirmedEnd = j.demoUntil === '2026-12-31' && Date.now() < Date.parse('2027-01-01T00:00:00+01:00');
+  // the end the owner confirmed on 2026-12-30: up to that day its nearness is no fault, after it the check is red
+  const confirmedEnd = j.demoUntil === '2027-02-01' && Date.now() < Date.parse('2027-02-02T00:00:00+01:00');
   const ahead = j.demoUntil ? (Date.parse(j.demoUntil) - Date.now()) / 86400e3 : -1;
   check('D1 issuer gives a 2-hour key and the demo end', r.status === 200 && min >= 110 && min <= 125 && (c.nats?.tags ?? []).includes('edition:special') && (ahead >= 7 || confirmedEnd), { status: r.status, keyMinutes: min, demoUntil: j.demoUntil ?? null });
 } catch (e) { check('D1 issuer gives a 2-hour key and the demo end', false, (e as Error).message); }

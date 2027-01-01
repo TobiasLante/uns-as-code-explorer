@@ -15,8 +15,9 @@ type Entry = { informationObjectType?: string; isa95InformationObjectType?: stri
  *  gives every row of it, the record holds the period's */
 export interface RecipeLine { system: string; search: string; rows: number; inRecord: number; key?: string; asked?: number }
 /** the period a work record is asked for, and per system the field that dates its records in it (a system without one is not cut);
- *  `via` = the systems whose records the work record reaches only through dated ones (the orders of a period's confirmations) */
-export interface RecordPeriod { from: number; to: number; timeField: ReadonlyMap<string, string>; via?: ReadonlyMap<string, readonly string[]> }
+ *  `via` = the systems whose records the work record reaches only through dated ones (the orders of a period's confirmations);
+ *  `entries` = the work record's entries as the hub sent them (unchecked); read for the dated records when the export has none */
+export interface RecordPeriod { from: number; to: number; timeField: ReadonlyMap<string, string>; via?: ReadonlyMap<string, readonly string[]>; entries?: readonly unknown[] }
 export interface UserExports { files: ExportFile[]; recipe: RecipeLine[]; machines: string[]; window?: { from: number; to: number }; followed?: string[] }
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
@@ -143,13 +144,22 @@ function* userExportSteps(systems: string[], keys: string[], now: number, pool: 
   const q = (ks: string[]) => ks.map((k) => `"${k}"`).join(' or ');
   const day = (x: number) => new Date(x).toISOString().slice(0, 16) + 'Z';
   const inPeriod = (r: SysRecord, field: string): boolean => { const at = Date.parse(String(r.data[field] ?? '')); return asked !== undefined && at >= asked.from && at < asked.to; };
-  // what the period's rows of the systems on the way name; undefined when none of these systems was exported (then nothing can be compared)
+  // the values the period's rows of the systems on the way hold, order numbers among them. The ERP may book those rows under another name of
+  // the machine than the key: then the export holds none, and the work record's own rows are read instead. undefined when neither side has
+  // any: which records belong to the period is not known
   function* namedInPeriod(via: readonly string[]): Generator<void, Set<string> | undefined> {
-    const on = via.filter((v) => bySource.has(v));
-    if (on.length === 0) return undefined;
+    const exported = via.flatMap((v) => bySource.get(v) ?? []);
+    const rows = exported.length > 0 ? exported : exportPool(asked!.entries ?? [], [], []);
     const values = new Set<string>();
-    for (const v of on) for (const r of bySource.get(v)!) { if (inPeriod(r, asked!.timeField.get(v)!)) for (const x of Object.values(r.data)) if (scalar(x)) values.add(String(x)); yield; }
-    return values;
+    let rowsFound = false;
+    for (const row of rows) {
+      yield;   // for every row, also a skipped one: a long record must not hold the app
+      if (!via.includes(row.sourceId)) continue;
+      rowsFound = true;
+      if (!inPeriod(row, asked!.timeField.get(row.sourceId)!)) continue;
+      for (const value of Object.values(row.data)) if (scalar(value)) values.add(String(value));
+    }
+    return rowsFound ? values : undefined;
   }
   for (const src of [...systems].sort()) {
     const mine = yield* sortByIdSteps(bySource.get(src) ?? []);
@@ -291,8 +301,8 @@ const numbersIn = (t: string, off: number) => [
 ].filter((x) => !DISTRIBUTES.test(t.slice(x.i + x.len)) && !(/^one$/i.test(t.slice(x.i, x.i + x.len)) && EACH_BEFORE.test(t.slice(0, x.i)))).map((x) => ({ n: x.n, at: off + x.i, end: off + x.i + x.len }));
 const nearest = (nums: { n: number; at: number; end: number }[], at: number, end: number) =>
   nums.map((x) => ({ ...x, d: x.end <= at ? at - x.end : x.at >= end ? x.at - end : 0 })).sort((a, b) => a.d - b.d || a.at - b.at)[0]?.n;
-// how far before the decision word "decision:" is looked for (one lot's own decision, "…, decision ACCEPT")
-const DECISION_LABEL_LOOKBACK = 12;
+// how far before the decision word its label is looked for (one lot's own decision, "…, decision ACCEPT", "… and the result is ACCEPT")
+const DECISION_LABEL_LOOKBACK = 14;
 // the words that may stand between a count and its decision: "184 inspection lots on the order were rejected", "20 sent to rework"
 const LINK_WORDS = String.raw`(?:inspection|in-process|first-article|lots?|on|the|this|order|run|were|was|are|is|have|been|got|sent|going|went|for|to|decided|marked|as|with|decision)`;
 const NUM_BEFORE = new RegExp(String.raw`(?:^|[^\w])((?:[*_]*\s+[*_]*${LINK_WORDS})*)[*_]*\s+[*_]*$`, 'i');
@@ -323,6 +333,10 @@ function tiedCount(sentence: string, nums: { n: number; at: number; end: number 
 }
 const decisionWord = (decision: string): RegExp => new RegExp(`(?<![\\w-])(?<!\\bnot )(?<!\\bnon[- ])${decision.toLowerCase().slice(0, 5)}\\w*`, 'gi');
 const SENTENCE_END = /(?<=[.!?])\s+|\n/;
+const isTableRow = (line: string): boolean => line.trimStart().startsWith('|');
+/** the parts of an answer that speak of one thing: its sentences, and each row of a table whole — a row stays one statement also where a full
+ *  stop stands in it ("| Lot FALOT-1. The sample size is 2 and the result is ACCEPT. |", QA #695) */
+const statementsOf = (text: string): string[] => [...text.split(SENTENCE_END), ...text.split('\n').filter(isTableRow)];
 /** every count an answer gives for a decision; tied = written together with the decision word, else only the nearest number to it */
 function decisionCounts(text: string, decision: string): DecisionCount[] {
   const word = decisionWord(decision);
@@ -339,7 +353,7 @@ function decisionCounts(text: string, decision: string): DecisionCount[] {
       const own = clauses.find((c) => start + c.index! <= at && end <= start + c.index! + c[0].length);
       const inClause = own !== undefined ? nearest(numbersIn(own[0], start + own.index!), at, end) : undefined;
       // one lot's own decision ("sample size 2, decision ACCEPT") is no count: without a number in its clause it binds none from the sentence
-      if (inClause === undefined && /\bdecision:?\s+$/i.test(text.slice(Math.max(0, at - DECISION_LABEL_LOOKBACK), at))) continue;
+      if (inClause === undefined && /\b(?:decision|result)(?::|\s+is|\s+was)?\s+$/i.test(text.slice(Math.max(0, at - DECISION_LABEL_LOOKBACK), at))) continue;
       const v = inClause ?? nearest(numbersIn(sentence, start), at, end);
       if (v !== undefined) out.push({ n: v, at, tied: false });
     }
@@ -365,10 +379,18 @@ function countsParts(text: string, at: number): boolean {
   let off = 0;
   for (const sentence of text.split(SENTENCE_END)) {
     const start = text.indexOf(sentence, off); off = start + sentence.length;
-    if (at < off) return /\b(?:parts?|pieces?|scrap)\b/i.test(sentence) && !/\b(?:lots?|inspections?|NCRs?)\b/i.test(sentence);
+    if (at >= off) continue;
+    if (OF_LOTS.test(sentence)) return false;
+    if (OF_PARTS.test(sentence)) return true;
+    // "| Good parts: 16,201. Scrap: 175. Rework: 0. |": a sentence of a table row that names neither speaks of what its row is about (QA #696)
+    const from = text.lastIndexOf('\n', at) + 1, to = text.indexOf('\n', at);
+    const row = text.slice(from, to < 0 ? undefined : to);
+    return isTableRow(row) && OF_PARTS.test(row) && !OF_LOTS.test(row);
   }
   return false;
 }
+const OF_PARTS = /\b(?:parts?|pieces?|scrap)\b/i;
+const OF_LOTS = /\b(?:lots?|inspections?|NCRs?)\b/i;
 
 const ALL_DECISIONS = ['ACCEPT', 'REJECT', 'REWORK'];
 /** "7 rejected, 12 sent to rework, the rest accepted": the decision the remaining lots got, given in words instead of a number (QA #666) */
@@ -380,7 +402,7 @@ const NAMED_ONE_BY_ONE = 3;
  *  that it speaks of another set of lots ("466 inspection lots in the run, 399 ACCEPT"), which the case's own lots are only a part of. */
 function decisionsNamed(text: string, decision: string, ids: readonly string[], caseLots: number): boolean {
   if (ids.length === 0 || ids.length > NAMED_ONE_BY_ONE || ids.some((id) => id === '')) return false;
-  const pieces = text.split(SENTENCE_END);
+  const pieces = statementsOf(text);
   const denied = new RegExp(`\\b(?:not|never|no|without)\\b[^,;|]*\\b${decision.toLowerCase().slice(0, 5)}`, 'i');
   const others = ALL_DECISIONS.filter((d) => d !== decision);
   const named = (id: string) => pieces.some((p) => idStated(p, id) && decisionWord(decision).test(p) && !denied.test(p) && !others.some((d) => decisionWord(d).test(p)));
@@ -406,18 +428,22 @@ function breaksDownOthers(line: string, caseLots: number): boolean {
  *  (its in-process lots) or of something else (reworked parts). Another breakdown of all lots with another number contradicts it. */
 function brokenDownAs(text: string, decision: string, n: number, caseLots: number): boolean {
   const given = new Set<number>();
-  for (const sentence of text.split(SENTENCE_END)) {
+  for (const sentence of statementsOf(text)) {
     if (!numbersIn(sentence, 0).some((x) => x.n === caseLots)) continue;
-    const per = new Map(ALL_DECISIONS.map((d) => [d, decisionCounts(sentence, d).filter((c) => c.tied)] as const));
+    const loose = new Map(ALL_DECISIONS.map((d) => [d, decisionCounts(sentence, d)] as const));
+    const per = new Map([...loose].map(([d, counts]) => [d, counts.filter((c) => c.tied)] as const));
     // the rest of the lots given in words: their number is what the other decisions leave of all lots
     const rest = ALL_DECISIONS.filter((d) => per.get(d)!.length === 0 && theRest(d).test(sentence));
     if (rest.length === 1) {
       const told = [...per.values()].flat().reduce((sum, c) => sum + c.n, 0);
       if (told > 0 && told < caseLots) per.set(rest[0]!, [{ n: caseLots - told, at: 0, tied: true }]);
     }
-    const parts = [...per.values()].filter((c) => c.length > 0);
-    if (parts.length < 2 || parts.some((c) => c.length > 1) || parts.reduce((sum, c) => sum + c[0]!.n, 0) !== caseLots) continue;
-    given.add(per.get(decision)?.[0]?.n ?? 0);
+    const sumOf = (counts: readonly DecisionCount[]) => counts.reduce((sum, c) => sum + c.n, 0);
+    // broken down by the kind of lot too ("119 in-process ACCEPT, …, 1 first-article ACCEPT, 1 final ACCEPT", QA #696): the counts of one
+    // decision add up, the loosely bound ones ("1 final ACCEPT") included — the sum over all decisions has to come out exactly either way
+    const whole = [per, loose].find((m) => [...m.values()].filter((c) => c.length > 0).length > 1 && [...m.values()].reduce((sum, c) => sum + sumOf(c), 0) === caseLots);
+    if (whole === undefined) continue;
+    given.add(sumOf(whole.get(decision) ?? []));
   }
   return given.size === 1 && given.has(n);
 }
@@ -832,6 +858,12 @@ const classOfSources = (site: RecordSite, profiles: { profileId: string; json: u
   const profile = profiles.find((p) => p.profileId === asObject(src.json)['profileRef']);
   return profile === undefined ? [] : [[src.sourceId, String(asObject(profile.json)['kgNodeLabel'] ?? profile.profileId.replace(/^SMProfile-/, ''))] as const];
 }));
+
+/** how a system's export for a site question is told: no key is searched, but the export is what the Explorer read from the hub — the newest
+ *  records of the system (the connector's limit), and for the systems of the report's period every record since its start. It was called
+ *  "the whole export", while the same system came with 18,507 rows in one question and 30,434 in the next (QA #698).
+ *  @param since  where the period starts (ISO), for a system read over it */
+export const siteExportSearch = (since?: string): string => `every record the Explorer read of the system (its newest records${since !== undefined ? `, and all since ${since.slice(0, 16)}Z` : ''}), no key searched`;
 
 /** The export lane's notes file: one line per system saying how its export was pulled and how many rows it gave, so the answer can tell
  *  "not pulled" from "pulled, nothing found". A system whose pull gave no rows has no csv file, and its line says so. With no system at

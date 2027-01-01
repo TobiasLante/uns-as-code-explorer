@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.14 (2027-01-01)
+- **The demo plant stays open until 1 February 2027.** Nothing to set up: the next session shows the new day.
+- **The Christmas decoration is gone.**
+- **The first start connects.** On computers whose network or virus scanner inspects encrypted connections, the Explorer did not connect to the
+  demo right after the activation, only after it was started again. It now connects at once.
+- **The second button connects too.** The e-mail is optional, but "Later" left the Explorer without a connection. The button is now called
+  "Without e-mail" and connects. "Connect" also gets its key by itself when there is none yet.
+- **A quick second click shows the right thing.** In the Model Explorer, Topics and Follow, the late answer of the first click could replace the
+  second one's.
+- **No false gap in the comparison.** Where the ERP books a machine's confirmations under another name, the comparison said that not all orders had
+  come, although all orders of the period were there.
+
 ## 0.3.12 (2026-12-26)
 - **The evaluation counts more fairly.** "14,310 good parts, 154 scrap parts and 0 rework" speaks of parts and no longer counts against the number
   of inspection lots sent to rework. "7 rejected, 12 sent to rework, the rest accepted" states the accepted lots, and "nonconformance reports"

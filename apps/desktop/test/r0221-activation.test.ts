@@ -31,7 +31,7 @@ after(async () => { for (const s of servers) await new Promise((r) => s.close(r)
 type H = Record<string, (...a: unknown[]) => Promise<any>>;
 type Req = { code: string; install: string; app: string; os: string; email?: string; consent?: boolean };
 const jwt = (claims: Record<string, unknown>) => ['eyJ0eXAiOiJKV1QiLCJhbGciOiJlZDI1NTE5LW5rZXkifQ', Buffer.from(JSON.stringify(claims)).toString('base64url'), 'sig'].join('.');
-const KEY = jwt({ name: 'se-abc', exp: Date.parse('2026-12-31T00:00:00Z') / 1000, nats: { tags: ['edition:special'] } });
+const KEY = jwt({ name: 'se-abc', exp: Date.parse('2099-12-31T00:00:00Z') / 1000, nats: { tags: ['edition:special'] } });
 const keychain = () => ({ available: async () => true, encrypt: async (s: string) => Buffer.from('k:' + s).toString('base64'), decrypt: async (b: string) => Buffer.from(b, 'base64').toString().slice(2) });
 const UUID4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -63,7 +63,7 @@ function recorder(): { seen: ConnectOptions[]; connectorFor: () => Connector } {
   const seen: ConnectOptions[] = [];
   return { seen, connectorFor: () => ({ kind: 'nats', async connect(o: ConnectOptions) { seen.push(o); }, async subscribeAll() {}, info: () => ({ kind: 'nats', url: '', streams: [] }), async close() {} }) as Connector };
 }
-const ok = () => ({ status: 200, body: { key: KEY, until: '2026-12-31' } });
+const ok = () => ({ status: 200, body: { key: KEY, until: '2099-12-31' } });
 
 test('V1 configured, nothing stored: activation needed', async () => {
   const e = await endpoint(ok);
@@ -92,7 +92,7 @@ test('V2 activate without e-mail: the key is stored and used for the demo', asyn
   assert.equal(s.activation?.needed, false);
   assert.equal(s.connect.hasAccessKey, true);
   assert.equal(s.autoConnect, true);
-  assert.equal(s.demoUntil, '2026-12-31');
+  assert.equal(s.demoUntil, '2099-12-31');
   assert.ok(!JSON.stringify(s).includes(KEY.split('.')[1]!), 'the key never reaches the page');
   assert.equal((await h['connect']!({ kind: 'nats', url: DEFAULT_CONNECT.url, stored: 'UNS-as-Code demo' })).ok, true);
   assert.equal(r.seen.at(-1)!.accessKey, KEY);
@@ -175,10 +175,10 @@ test('V9 revoked and bad request: plain messages', async () => {
 // activation, the edition badge names the demo's end the issuer gave (demoUntil), not the session key's
 test('V10 the badge names the demo\'s end, not the session\'s', async () => {
   const sessionKey = jwt({ name: 'se-x', exp: Math.floor(Date.now() / 1000) + 7200, nats: { tags: ['edition:special'] } });
-  const e = await endpoint(() => ({ status: 200, body: { key: sessionKey, until: new Date(Date.now() + 7200e3).toISOString(), demoUntil: '2026-12-31' } }));
+  const e = await endpoint(() => ({ status: 200, body: { key: sessionKey, until: new Date(Date.now() + 7200e3).toISOString(), demoUntil: '2099-12-31' } }));
   const r = recorder();
   const h = createHandlers({ ...profile([e.url]), crypt: keychain(), connectorFor: r.connectorFor } as never) as unknown as H;
   assert.equal((await h['activate']!({})).ok, true);
   assert.equal((await h['connect']!({ kind: 'nats', url: DEFAULT_CONNECT.url, stored: 'UNS-as-Code demo' })).ok, true);
-  assert.deepEqual((await h['status']!()).edition, { name: 'Special Edition', until: '2026-12-31' });
+  assert.deepEqual((await h['status']!()).edition, { name: 'Special Edition', until: '2099-12-31' });
 });

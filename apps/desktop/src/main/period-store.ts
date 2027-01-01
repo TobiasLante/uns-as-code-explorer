@@ -16,8 +16,25 @@ const READ_GAP_BYTES = 64 * 1024;
 const READ_MOST_BYTES = 4 * 1024 * 1024;
 
 /** one record of the period: its key and time in memory, its data read from disk only when asked. load() gives the text at once while the
- *  record still waits in memory, otherwise a promise: the disk is read beside the app. Ask for many together (loadAll): they share reads */
-export interface PeriodRecord { sourceId: string; id: string; receivedAt: number; load: () => string | Promise<string> }
+ *  record still waits in memory, otherwise a promise: the disk is read beside the app. Ask for many together (loadAll): they share reads.
+ *  read() gives the text to a callback instead, so that loadAll needs no promise per record */
+export interface PeriodRecord { sourceId: string; id: string; receivedAt: number; load(): string | Promise<string>; read(done: (text: string) => void, failed: (e: Error) => void): void }
+
+/** the texts of records asked for together, in their order, with one promise for all of them: a period has hundreds of thousands of records,
+ *  and several promises for each are garbage whose collection can hold the app (most where promises are tracked, as by the test runner) */
+export function loadAll(records: readonly { load(): string | Promise<string>; read?: PeriodRecord['read'] }[]): Promise<string[]> {
+  return new Promise((done, failed) => {
+    const texts = new Array<string>(records.length);
+    let missing = records.length;
+    if (missing === 0) { done(texts); return; }
+    const keep = (i: number, text: string) => { texts[i] = text; if (--missing === 0) done(texts); };
+    records.forEach((r, i) => {
+      if (r.read !== undefined) { r.read((text) => keep(i, text), failed); return; }
+      const text = r.load();
+      if (typeof text === 'string') keep(i, text); else text.then((t) => keep(i, t), failed);
+    });
+  });
+}
 
 /** the records of a period on disk: put while reading, values() while writing the exports, close() removes the file */
 export interface PeriodStore {
@@ -84,7 +101,6 @@ export function createPeriodStore(dir?: string): PeriodStore {
     while (low < high) { const middle = (low + high + 1) >> 1; if (waiting[middle]!.off <= off) low = middle; else high = middle - 1; }
     return waiting[low];
   };
-  const at = new Map<string, { sourceId: string; id: string; receivedAt: number; off: number; len: number }>();   // the newest version of each record
   /** a record asked for that lies on disk */
   interface Ask { off: number; len: number; done: (text: string) => void; failed: (e: Error) => void }
   let asked: Ask[] = [];
@@ -116,14 +132,25 @@ export function createPeriodStore(dir?: string): PeriodStore {
       readSpan(from, to, asks.slice(i, j)); i = j;
     }
   };
-  const load = (off: number, len: number): string | Promise<string> => {
+  /** the text of a record that still waits in memory; undefined when it is on disk */
+  const inMemory = (off: number, len: number): string | undefined => {
     const portion = waitingAt(off);
-    if (portion !== undefined) return joined(portion).toString('utf8', off - portion.off, off - portion.off + len);
-    return new Promise((done, failedRead) => {
-      if (asked.length === 0) queueMicrotask(readAsked);
-      asked.push({ off, len, done, failed: failedRead });
-    });
+    return portion === undefined ? undefined : joined(portion).toString('utf8', off - portion.off, off - portion.off + len);
   };
+  const ask = (a: Ask) => { if (asked.length === 0) queueMicrotask(readAsked); asked.push(a); };
+  /** The entry in memory is the record values() gives: a walk over the period makes no object and no function per record, which for a whole
+   *  period would again be garbage that holds the app when it is collected */
+  class Entry implements PeriodRecord {
+    constructor(readonly sourceId: string, readonly id: string, readonly receivedAt: number, private readonly off: number, private readonly len: number) {}
+    load(): string | Promise<string> {
+      return inMemory(this.off, this.len) ?? new Promise((done, failedRead) => { ask({ off: this.off, len: this.len, done, failed: failedRead }); });
+    }
+    read(done: (text: string) => void, failedRead: (e: Error) => void): void {
+      const text = inMemory(this.off, this.len);
+      if (text !== undefined) done(text); else ask({ off: this.off, len: this.len, done, failed: failedRead });
+    }
+  }
+  const at = new Map<string, Entry>();   // the newest version of each record
   return {
     put(r) {
       if (failed !== undefined) throw failed;   // an earlier write failed (a full disk): said now, never a period with records missing
@@ -131,11 +158,11 @@ export function createPeriodStore(dir?: string): PeriodStore {
       if (had !== undefined && had.receivedAt > r.receivedAt) return;
       const bytes = Buffer.from(JSON.stringify(r.data) + '\n', 'utf8');
       append(bytes);
-      at.set(k, { sourceId: r.sourceId, id: r.id, receivedAt: r.receivedAt, off: end, len: bytes.length - 1 });
+      at.set(k, new Entry(r.sourceId, r.id, r.receivedAt, end, bytes.length - 1));
       end += bytes.length;
     },
     size: () => at.size,
-    *values() { for (const e of at.values()) yield { sourceId: e.sourceId, id: e.id, receivedAt: e.receivedAt, load: () => load(e.off, e.len) }; },
+    values: () => at.values(),
     // the file (a period's records, often hundreds of MB) is removed in the background so closing never holds the app;
     // a portion being written ends first
     close() { if (closed) return; closed = true; waiting.length = 0; removeWhenIdle(); },

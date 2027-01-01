@@ -23,6 +23,7 @@ export function mqttErrorReason(e: unknown): ConnectFailure {
 export function createMqttConnector(): Connector {
   let client: MqttClient | undefined;
   let url = '';
+  let link: ConnectorInfo['link'];
   let handler: ((topic: string, payload: Uint8Array, packet: { qos: number; retain: boolean }) => void) | undefined;
 
   return {
@@ -45,6 +46,13 @@ export function createMqttConnector(): Connector {
         target = target.replace(/^(mqtt|tcp):\/\//, 'mqtts://');
       }
       try { client = await mqtt.connectAsync(target, o); } catch (e) { throw new ConnectError(mqttErrorReason(e), (e as Error).message); }
+      link = undefined;
+      const c = client;
+      // the client does not reconnect (reconnectPeriod 0): a lost connection stays lost, so it must be said. mqtt.js gives the reason in
+      // an 'error' before the 'close'; a connection the broker ends in order has none. After close() the end is our own, not a loss.
+      let lastError: Error | undefined;
+      c.on('error', (e) => { lastError = e; });
+      c.on('close', () => { if (client === c) link = { state: 'closed', reason: lastError?.message ?? 'the broker closed the connection' }; });
     },
     async subscribeAll(onMessage: (m: Message) => void): Promise<void> {
       if (client === undefined) return;
@@ -53,12 +61,13 @@ export function createMqttConnector(): Connector {
       await client.subscribeAsync('#', { qos: 2 });
     },
     info(): ConnectorInfo {
-      return { kind: 'mqtt', url, streams: [] };
+      return { kind: 'mqtt', url, streams: [], ...(link ? { link: { ...link } } : {}) };
     },
     async close(): Promise<void> {
       if (client === undefined) return;
       const c = client;
       client = undefined;
+      link = { state: 'closed' };
       if (handler !== undefined) c.off('message', handler);
       handler = undefined;
       await c.endAsync(true);
